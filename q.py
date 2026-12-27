@@ -1,4 +1,4 @@
-"""Qunorene 0.24.12 interpreter. Parser/AST are shared with Compile.py."""
+"""Qunorene 0.25.0 interpreter. Parser/AST are shared with Compile.py."""
 from __future__ import annotations
 
 import importlib
@@ -11,7 +11,7 @@ from contextvars import ContextVar
 
 import Compile
 
-VERSION = "0.24.12"
+VERSION = "0.25.0"
 _CURRENT_CALL_NODE = ContextVar("q_current_call_node", default=None)
 
 class QError(Exception):

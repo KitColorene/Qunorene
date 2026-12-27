@@ -1,4 +1,4 @@
-# Qunorene Native Compiler 0.24.12
+# Qunorene Native Compiler 0.25.0
 # 将 Q 源码直接编译为独立 Windows x64 PE32+ 控制台程序。
 
 import ast
