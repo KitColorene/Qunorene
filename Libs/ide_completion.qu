@@ -1,0 +1,393 @@
+# Qunorene IDE completion database.
+# A deliberately compact built-in catalogue; the editor can add project symbols later.
+func count() -> int { return 42 }
+# The first 21 entries are language keywords and built-in functions/types.
+# Module objects are provided separately through the dotted-prefix tables.
+func language_count() -> int { return 21 }
+# The first 16 entries are pure language keywords/literals.
+func keyword_count() -> int { return 16 }
+func candidate(int index) -> str {
+    if index == 0 { return "func" }
+    if index == 1 { return "class" }
+    if index == 2 { return "static" }
+    if index == 3 { return "override" }
+    if index == 4 { return "if" }
+    if index == 5 { return "elif" }
+    if index == 6 { return "else" }
+    if index == 7 { return "while" }
+    if index == 8 { return "return" }
+    if index == 9 { return "import" }
+    if index == 10 { return "global" }
+    if index == 11 { return "True" }
+    if index == 12 { return "False" }
+    if index == 13 { return "and" }
+    if index == 14 { return "or" }
+    if index == 15 { return "not" }
+    if index == 16 { return "print()" }
+    if index == 17 { return "len()" }
+    if index == 18 { return "str()" }
+    if index == 19 { return "int()" }
+    if index == 20 { return "bool()" }
+    if index == 21 { return "os.getcwd()" }
+    if index == 22 { return "os.join()" }
+    if index == 23 { return "os.listdir()" }
+    if index == 24 { return "os.getenv()" }
+    if index == 25 { return "sys.argv" }
+    if index == 26 { return "sys.start()" }
+    if index == 27 { return "sys.start_capture()" }
+    if index == 28 { return "sys.wait()" }
+    if index == 29 { return "file.open()" }
+    if index == 30 { return "file.read()" }
+    if index == 31 { return "file.write()" }
+    if index == 32 { return "file.close()" }
+    if index == 33 { return "gui.create_window()" }
+    if index == 34 { return "gui.create_button()" }
+    if index == 35 { return "gui.message_box()" }
+    if index == 36 { return "audio.play()" }
+    if index == 37 { return "ini.get()" }
+    if index == 38 { return "ini.set()" }
+    if index == 39 { return "math.sqrt()" }
+    if index == 40 { return "math.sin()" }
+    if index == 41 { return "math.cos()" }
+    return ""
+}
+
+# Generated module-object catalogue for dotted completion prefixes.
+func module_object_count(str module) -> int {
+    if module == "array" { return 8 }
+    if module == "audio" { return 15 }
+    if module == "audio_exp" { return 2 }
+    if module == "com" { return 26 }
+    if module == "file" { return 18 }
+    if module == "gui" { return 74 }
+    if module == "ide_completion" { return 6 }
+    if module == "ini" { return 5 }
+    if module == "math" { return 7 }
+    if module == "memory" { return 9 }
+    if module == "os" { return 22 }
+    if module == "resource" { return 10 }
+    if module == "strarray" { return 10 }
+    if module == "sys" { return 17 }
+    if module == "wdcom" { return 18 }
+    if module == "wdmem" { return 9 }
+    if module == "wdthread" { return 1 }
+    if module == "windows" { return 2 }
+    return 0
+}
+
+func module_object(str module, int index) -> str {
+    if module == "array" {
+        if index == 0 { return "append()" }
+        if index == 1 { return "capacity()" }
+        if index == 2 { return "free()" }
+        if index == 3 { return "get()" }
+        if index == 4 { return "length()" }
+        if index == 5 { return "new()" }
+        if index == 6 { return "set()" }
+        if index == 7 { return "valid_index()" }
+        return ""
+    }
+    if module == "audio" {
+        if index == 0 { return "beep()" }
+        if index == 1 { return "get_volume()" }
+        if index == 2 { return "open_flac()" }
+        if index == 3 { return "pause()" }
+        if index == 4 { return "play()" }
+        if index == 5 { return "play_flac()" }
+        if index == 6 { return "play_mp3()" }
+        if index == 7 { return "play_resource()" }
+        if index == 8 { return "play_state()" }
+        if index == 9 { return "play_status()" }
+        if index == 10 { return "play_wav()" }
+        if index == 11 { return "resume()" }
+        if index == 12 { return "set_volume()" }
+        if index == 13 { return "stop()" }
+        if index == 14 { return "stop_mp3()" }
+        return ""
+    }
+    if module == "audio_exp" {
+        if index == 0 { return "play()" }
+        if index == 1 { return "play_status()" }
+        return ""
+    }
+    if module == "com" {
+        if index == 0 { return "add_ref()" }
+        if index == 1 { return "clsctx_all()" }
+        if index == 2 { return "clsctx_inproc_handler()" }
+        if index == 3 { return "clsctx_inproc_server()" }
+        if index == 4 { return "clsctx_local_server()" }
+        if index == 5 { return "clsctx_remote_server()" }
+        if index == 6 { return "coinit_apartmentthreaded()" }
+        if index == 7 { return "coinit_multithreaded()" }
+        if index == 8 { return "create_instance()" }
+        if index == 9 { return "failed()" }
+        if index == 10 { return "free_guid()" }
+        if index == 11 { return "guid_from_string()" }
+        if index == 12 { return "initialize()" }
+        if index == 13 { return "initialize_mta()" }
+        if index == 14 { return "initialize_sta()" }
+        if index == 15 { return "invoke0()" }
+        if index == 16 { return "invoke1()" }
+        if index == 17 { return "invoke2()" }
+        if index == 18 { return "invoke_hresult0()" }
+        if index == 19 { return "invoke_hresult1()" }
+        if index == 20 { return "invoke_hresult2()" }
+        if index == 21 { return "query_interface()" }
+        if index == 22 { return "release()" }
+        if index == 23 { return "succeeded()" }
+        if index == 24 { return "task_mem_free()" }
+        if index == 25 { return "uninitialize()" }
+        return ""
+    }
+    if module == "file" {
+        if index == 0 { return "buffer_data()" }
+        if index == 1 { return "buffer_free()" }
+        if index == 2 { return "buffer_size()" }
+        if index == 3 { return "buffer_text()" }
+        if index == 4 { return "close()" }
+        if index == 5 { return "eof()" }
+        if index == 6 { return "flush()" }
+        if index == 7 { return "last_error()" }
+        if index == 8 { return "open()" }
+        if index == 9 { return "read()" }
+        if index == 10 { return "read_bytes()" }
+        if index == 11 { return "seek()" }
+        if index == 12 { return "size()" }
+        if index == 13 { return "tell()" }
+        if index == 14 { return "truncate()" }
+        if index == 15 { return "write()" }
+        if index == 16 { return "write_buffer()" }
+        if index == 17 { return "write_bytes()" }
+        return ""
+    }
+    if module == "gui" {
+        if index == 0 { return "append_menu()" }
+        if index == 1 { return "bring_to_front()" }
+        if index == 2 { return "call_previous_proc()" }
+        if index == 3 { return "client_height()" }
+        if index == 4 { return "client_width()" }
+        if index == 5 { return "close()" }
+        if index == 6 { return "combo_add()" }
+        if index == 7 { return "combo_select()" }
+        if index == 8 { return "combo_selection()" }
+        if index == 9 { return "combo_show()" }
+        if index == 10 { return "create_button()" }
+        if index == 11 { return "create_combo()" }
+        if index == 12 { return "create_control()" }
+        if index == 13 { return "create_edit()" }
+        if index == 14 { return "create_label()" }
+        if index == 15 { return "create_line_edit()" }
+        if index == 16 { return "create_listbox()" }
+        if index == 17 { return "create_menu()" }
+        if index == 18 { return "create_multiline_edit()" }
+        if index == 19 { return "create_popup_menu()" }
+        if index == 20 { return "create_rich_edit()" }
+        if index == 21 { return "create_window()" }
+        if index == 22 { return "default_proc()" }
+        if index == 23 { return "destroy_menu()" }
+        if index == 24 { return "edit_caret_x()" }
+        if index == 25 { return "edit_caret_y()" }
+        if index == 26 { return "enable()" }
+        if index == 27 { return "focus()" }
+        if index == 28 { return "get_text()" }
+        if index == 29 { return "insert_or_replace_selection()" }
+        if index == 30 { return "is_window()" }
+        if index == 31 { return "key_down()" }
+        if index == 32 { return "last_translate_result()" }
+        if index == 33 { return "list_add()" }
+        if index == 34 { return "list_get_data()" }
+        if index == 35 { return "list_item_height()" }
+        if index == 36 { return "list_reset()" }
+        if index == 37 { return "list_select()" }
+        if index == 38 { return "list_selection()" }
+        if index == 39 { return "list_set_data()" }
+        if index == 40 { return "list_set_top()" }
+        if index == 41 { return "list_show()" }
+        if index == 42 { return "message_box()" }
+        if index == 43 { return "message_loop()" }
+        if index == 44 { return "MessageBoxW()" }
+        if index == 45 { return "open_file_dialog()" }
+        if index == 46 { return "open_file_dialog_error()" }
+        if index == 47 { return "post_message()" }
+        if index == 48 { return "quit()" }
+        if index == 49 { return "redraw()" }
+        if index == 50 { return "replace_selection()" }
+        if index == 51 { return "resize()" }
+        if index == 52 { return "rich_caret_x()" }
+        if index == 53 { return "rich_caret_y()" }
+        if index == 54 { return "rich_debug_func_color()" }
+        if index == 55 { return "rich_get_range_color()" }
+        if index == 56 { return "rich_highlight()" }
+        if index == 57 { return "rich_highlight_line()" }
+        if index == 58 { return "rich_module_qualifier()" }
+        if index == 59 { return "rich_select_word_prefix()" }
+        if index == 60 { return "rich_set_range_color()" }
+        if index == 61 { return "rich_word_prefix()" }
+        if index == 62 { return "save_file_dialog()" }
+        if index == 63 { return "save_file_dialog_error()" }
+        if index == 64 { return "send_message()" }
+        if index == 65 { return "set_handler()" }
+        if index == 66 { return "set_menu()" }
+        if index == 67 { return "set_position()" }
+        if index == 68 { return "set_previous_proc()" }
+        if index == 69 { return "set_text()" }
+        if index == 70 { return "show()" }
+        if index == 71 { return "string_length()" }
+        if index == 72 { return "string_starts_with()" }
+        if index == 73 { return "subclass()" }
+        return ""
+    }
+    if module == "ide_completion" {
+        if index == 0 { return "candidate()" }
+        if index == 1 { return "count()" }
+        if index == 2 { return "keyword_count()" }
+        if index == 3 { return "language_count()" }
+        if index == 4 { return "module_object()" }
+        if index == 5 { return "module_object_count()" }
+        return ""
+    }
+    if module == "ini" {
+        if index == 0 { return "delete_key()" }
+        if index == 1 { return "delete_section()" }
+        if index == 2 { return "get()" }
+        if index == 3 { return "get_int()" }
+        if index == 4 { return "set()" }
+        return ""
+    }
+    if module == "math" {
+        if index == 0 { return "abs_float()" }
+        if index == 1 { return "abs_int()" }
+        if index == 2 { return "clamp()" }
+        if index == 3 { return "factorial()" }
+        if index == 4 { return "gcd()" }
+        if index == 5 { return "pi()" }
+        if index == 6 { return "sqrt()" }
+        return ""
+    }
+    if module == "memory" {
+        if index == 0 { return "alloc()" }
+        if index == 1 { return "copy()" }
+        if index == 2 { return "free()" }
+        if index == 3 { return "read_i32()" }
+        if index == 4 { return "read_i64()" }
+        if index == 5 { return "read_ptr()" }
+        if index == 6 { return "write_i32()" }
+        if index == 7 { return "write_i64()" }
+        if index == 8 { return "write_ptr()" }
+        return ""
+    }
+    if module == "os" {
+        if index == 0 { return "abspath()" }
+        if index == 1 { return "basename()" }
+        if index == 2 { return "chdir()" }
+        if index == 3 { return "dirname()" }
+        if index == 4 { return "executable_dir()" }
+        if index == 5 { return "executable_path()" }
+        if index == 6 { return "exists()" }
+        if index == 7 { return "getcwd()" }
+        if index == 8 { return "getenv()" }
+        if index == 9 { return "getsize()" }
+        if index == 10 { return "isabs()" }
+        if index == 11 { return "isdir()" }
+        if index == 12 { return "isfile()" }
+        if index == 13 { return "join()" }
+        if index == 14 { return "listdir()" }
+        if index == 15 { return "makedirs()" }
+        if index == 16 { return "mkdir()" }
+        if index == 17 { return "putenv()" }
+        if index == 18 { return "remove()" }
+        if index == 19 { return "rename()" }
+        if index == 20 { return "rmdir()" }
+        if index == 21 { return "system()" }
+        return ""
+    }
+    if module == "resource" {
+        if index == 0 { return "data()" }
+        if index == 1 { return "delete_file()" }
+        if index == 2 { return "extract()" }
+        if index == 3 { return "find()" }
+        if index == 4 { return "id()" }
+        if index == 5 { return "module_handle()" }
+        if index == 6 { return "read()" }
+        if index == 7 { return "release()" }
+        if index == 8 { return "save()" }
+        if index == 9 { return "size()" }
+        return ""
+    }
+    if module == "strarray" {
+        if index == 0 { return "append()" }
+        if index == 1 { return "append_ptr()" }
+        if index == 2 { return "capacity()" }
+        if index == 3 { return "free()" }
+        if index == 4 { return "free_owned()" }
+        if index == 5 { return "get()" }
+        if index == 6 { return "length()" }
+        if index == 7 { return "new()" }
+        if index == 8 { return "set()" }
+        if index == 9 { return "valid_index()" }
+        return ""
+    }
+    if module == "sys" {
+        if index == 0 { return "argv()" }
+        if index == 1 { return "child_process_id()" }
+        if index == 2 { return "close_process()" }
+        if index == 3 { return "command_line()" }
+        if index == 4 { return "exit()" }
+        if index == 5 { return "exit_code()" }
+        if index == 6 { return "machine_name()" }
+        if index == 7 { return "max_size()" }
+        if index == 8 { return "platform_name()" }
+        if index == 9 { return "process_id()" }
+        if index == 10 { return "start()" }
+        if index == 11 { return "start_capture()" }
+        if index == 12 { return "terminate()" }
+        if index == 13 { return "tick_count()" }
+        if index == 14 { return "tick_count64()" }
+        if index == 15 { return "version_string()" }
+        if index == 16 { return "wait()" }
+        return ""
+    }
+    if module == "wdcom" {
+        if index == 0 { return "call0()" }
+        if index == 1 { return "call1()" }
+        if index == 2 { return "call2()" }
+        if index == 3 { return "call3()" }
+        if index == 4 { return "call4()" }
+        if index == 5 { return "call5()" }
+        if index == 6 { return "call6()" }
+        if index == 7 { return "call7()" }
+        if index == 8 { return "call8()" }
+        if index == 9 { return "call_hresult0()" }
+        if index == 10 { return "call_hresult1()" }
+        if index == 11 { return "call_hresult2()" }
+        if index == 12 { return "call_hresult3()" }
+        if index == 13 { return "call_hresult4()" }
+        if index == 14 { return "call_hresult5()" }
+        if index == 15 { return "call_hresult6()" }
+        if index == 16 { return "call_hresult7()" }
+        if index == 17 { return "call_hresult8()" }
+        return ""
+    }
+    if module == "wdmem" {
+        if index == 0 { return "read_cstr()" }
+        if index == 1 { return "read_i32()" }
+        if index == 2 { return "read_i64()" }
+        if index == 3 { return "read_ptr()" }
+        if index == 4 { return "wide_string()" }
+        if index == 5 { return "write_cstr()" }
+        if index == 6 { return "write_i32()" }
+        if index == 7 { return "write_i64()" }
+        if index == 8 { return "write_ptr()" }
+        return ""
+    }
+    if module == "wdthread" {
+        if index == 0 { return "address()" }
+        return ""
+    }
+    if module == "windows" {
+        if index == 0 { return "process_id()" }
+        if index == 1 { return "tick_count()" }
+        return ""
+    }
+    return ""
+}

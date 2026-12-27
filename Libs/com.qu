@@ -1,0 +1,70 @@
+# Windows COM helpers. All COM pointers and GUID pointers are int handles.
+# Call initialize() once per thread and uninitialize() for each successful
+# CoInitializeEx call (including S_FALSE). Do not uninitialize after failure.
+import wdcom
+import memory
+
+wdimport "ole32.dll" {
+    func __q_CoInitializeEx(ptr reserved, int concurrency_model) as CoInitializeEx -> hresult
+    func __q_CoUninitialize() as CoUninitialize -> void
+    func __q_CLSIDFromString(str text, ptr guid) as CLSIDFromString -> hresult
+    func __q_CoCreateInstance(ptr clsid, ptr outer, int context, ptr iid, ptr object) as CoCreateInstance -> hresult
+    func __q_CoTaskMemFree(ptr memory_block) as CoTaskMemFree -> void
+}
+
+func initialize(int concurrency_model) -> int {
+    return __q_CoInitializeEx(0, concurrency_model)
+}
+
+func coinit_multithreaded() -> int { return 0 }
+func coinit_apartmentthreaded() -> int { return 2 }
+func clsctx_inproc_server() -> int { return 1 }
+func clsctx_inproc_handler() -> int { return 2 }
+func clsctx_local_server() -> int { return 4 }
+func clsctx_remote_server() -> int { return 16 }
+func clsctx_all() -> int { return 23 }
+func initialize_sta() -> int { return initialize(2) }
+func initialize_mta() -> int { return initialize(0) }
+func uninitialize() -> void { __q_CoUninitialize() }
+
+# Allocates a 16-byte GUID structure and parses a textual GUID into it.
+# The caller must release it with free_guid(). Returns 0 on failure.
+func guid_from_string(str text) -> int {
+    int guid = memory.alloc(16)
+    if guid == 0 { return 0 }
+    int hr = __q_CLSIDFromString(text, guid)
+    if hr < 0 {
+        memory.free(guid)
+        return 0
+    }
+    return guid
+}
+
+func free_guid(int guid) -> bool {
+    if guid == 0 { return False }
+    return memory.free(guid)
+}
+
+# Writes the returned interface pointer to object_out (an 8-byte pointer slot).
+# Pass a null outer pointer for normal activation.
+func create_instance(int clsid, int iid, int context, int object_out) -> int {
+    return __q_CoCreateInstance(clsid, 0, context, iid, object_out)
+}
+
+func task_mem_free(int memory_block) -> void {
+    if memory_block != 0 { __q_CoTaskMemFree(memory_block) }
+}
+
+func invoke0(int this, int slot) -> int { return wdcom.call0(this, slot) }
+func invoke1(int this, int slot, int a1) -> int { return wdcom.call1(this, slot, a1) }
+func invoke2(int this, int slot, int a1, int a2) -> int { return wdcom.call2(this, slot, a1, a2) }
+func invoke_hresult0(int this, int slot) -> int { return wdcom.call_hresult0(this, slot) }
+func invoke_hresult1(int this, int slot, int a1) -> int { return wdcom.call_hresult1(this, slot, a1) }
+func invoke_hresult2(int this, int slot, int a1, int a2) -> int { return wdcom.call_hresult2(this, slot, a1, a2) }
+
+# IUnknown's first three vtable slots are QueryInterface, AddRef and Release.
+func query_interface(int this, int iid, int output) -> int { return invoke_hresult2(this, 0, iid, output) }
+func add_ref(int this) -> int { return invoke0(this, 1) }
+func release(int this) -> int { return invoke0(this, 2) }
+func succeeded(int hresult) -> bool { return hresult >= 0 }
+func failed(int hresult) -> bool { return hresult < 0 }

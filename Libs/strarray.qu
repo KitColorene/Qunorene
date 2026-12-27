@@ -1,0 +1,144 @@
+# Dynamic array of UTF-8 string pointers. The array owns its pointer buffer;
+# append() borrows the supplied string pointer and does not copy the string.
+import wdmem
+wdimport "kernel32.dll"{
+    func __strarray_VirtualAlloc(ptr address, int size, int allocation_type, int protection) as VirtualAlloc -> ptr
+    func __strarray_VirtualFree(ptr address, int size, int free_type) as VirtualFree -> bool
+    func __strarray_RtlMoveMemory(ptr destination, ptr source, int length) as RtlMoveMemory -> void
+}
+
+func __strarray_alloc(int size) -> int {
+    if size <= 0 { return 0 }
+    return __strarray_VirtualAlloc(0, size, 0x3000, 4)
+}
+func __strarray_free_mem(int address) -> bool {
+    if address == 0 { return False }
+    return __strarray_VirtualFree(address, 0, 0x8000)
+}
+func __strarray_read64(int address, int offset) -> int {
+    return wdmem.read_i64(address + offset)
+}
+func __strarray_write64(int address, int offset, int value) -> int {
+    return wdmem.write_i64(address + offset, value)
+}
+func __strarray_readptr(int address, int offset) -> int {
+    return wdmem.read_ptr(address + offset)
+}
+func __strarray_readptr_str(int address, int offset) -> str {
+    return wdmem.read_cstr(address + offset)
+}
+func __strarray_writeptr(int address, int offset, int value) -> int {
+    return wdmem.write_ptr(address + offset, value)
+}
+func __strarray_writeptr_str(int address, int offset, str value) -> int {
+    return wdmem.write_cstr(address + offset, value)
+}
+
+func new(int initial_capacity) -> int {
+    if initial_capacity < 0 or initial_capacity > 134217727 { return 0 }
+    if initial_capacity < 4 { initial_capacity = 4 }
+    int handle = __strarray_alloc(24)
+    if handle == 0 { return 0 }
+    int data = __strarray_alloc(initial_capacity * 8)
+    if data == 0 {
+        __strarray_free_mem(handle)
+        return 0
+    }
+    __strarray_writeptr(handle, 0, data)
+    __strarray_write64(handle, 8, 0)
+    __strarray_write64(handle, 16, initial_capacity)
+    return handle
+}
+func length(int handle) -> int {
+    if handle == 0 { return -1 }
+    return __strarray_read64(handle, 8)
+}
+func capacity(int handle) -> int {
+    if handle == 0 { return -1 }
+    return __strarray_read64(handle, 16)
+}
+func valid_index(int handle, int index) -> bool {
+    if handle == 0 or index < 0 { return False }
+    return index < __strarray_read64(handle, 8)
+}
+func append(int handle, str value) -> bool {
+    if handle == 0 { return False }
+    int count = __strarray_read64(handle, 8)
+    int old_capacity = __strarray_read64(handle, 16)
+    int data = __strarray_readptr(handle, 0)
+    if count < 0 or old_capacity <= 0 or data == 0 { return False }
+    if count >= old_capacity {
+        if old_capacity > 134217727 { return False }
+        int next_capacity = old_capacity * 2
+        int next_data = __strarray_alloc(next_capacity * 8)
+        if next_data == 0 { return False }
+        __strarray_RtlMoveMemory(next_data, data, count * 8)
+        __strarray_free_mem(data)
+        __strarray_writeptr(handle, 0, next_data)
+        __strarray_write64(handle, 16, next_capacity)
+        data = next_data
+    }
+    __strarray_writeptr_str(data, count * 8, value)
+    __strarray_write64(handle, 8, count + 1)
+    return True
+}
+func append_ptr(int handle, int value) -> bool {
+    if handle == 0 { return False }
+    int count = __strarray_read64(handle, 8)
+    int old_capacity = __strarray_read64(handle, 16)
+    int data = __strarray_readptr(handle, 0)
+    if count < 0 or old_capacity <= 0 or data == 0 { return False }
+    if count >= old_capacity {
+        if old_capacity > 134217727 { return False }
+        int next_capacity = old_capacity * 2
+        int next_data = __strarray_alloc(next_capacity * 8)
+        if next_data == 0 { return False }
+        __strarray_RtlMoveMemory(next_data, data, count * 8)
+        __strarray_free_mem(data)
+        __strarray_writeptr(handle, 0, next_data)
+        __strarray_write64(handle, 16, next_capacity)
+        data = next_data
+    }
+    __strarray_writeptr(data, count * 8, value)
+    __strarray_write64(handle, 8, count + 1)
+    return True
+}
+func get(int handle, int index) -> str {
+    if handle == 0 { return "" }
+    int count = __strarray_read64(handle, 8)
+    if index < 0 or index >= count { return "" }
+    int data = __strarray_readptr(handle, 0)
+    return __strarray_readptr_str(data, index * 8)
+}
+func set(int handle, int index, str value) -> bool {
+    if handle == 0 { return False }
+    int count = __strarray_read64(handle, 8)
+    if index < 0 or index >= count { return False }
+    int data = __strarray_readptr(handle, 0)
+    __strarray_writeptr_str(data, index * 8, value)
+    return True
+}
+func free(int handle) -> bool {
+    if handle == 0 { return False }
+    int data = __strarray_readptr(handle, 0)
+    if data != 0 { __strarray_free_mem(data) }
+    __strarray_writeptr(handle, 0, 0)
+    __strarray_write64(handle, 8, 0)
+    __strarray_write64(handle, 16, 0)
+    return __strarray_free_mem(handle)
+}
+
+# Use only when every stored pointer is a separately VirtualAlloc-allocated
+# UTF-8 buffer. Literal strings and borrowed buffers must use free() instead.
+func free_owned(int handle) -> bool {
+    if handle == 0 { return False }
+    int count = __strarray_read64(handle, 8)
+    int data = __strarray_readptr(handle, 0)
+    int index = 0
+    while index < count {
+        int item = __strarray_readptr(data, index * 8)
+        if item != 0 { __strarray_free_mem(item) }
+        index = index + 1
+    }
+    return free(handle)
+}

@@ -1,0 +1,16 @@
+# Qunorene Windows low-level standard module.
+# These are thin wrappers around the Windows x64 ABI. Higher-level modules
+# should build their APIs on top of this module rather than compiler intrinsics.
+
+wdimport "kernel32.dll"{
+    func GetTickCount() -> int
+    func GetCurrentProcessId() -> int
+}
+
+func tick_count() -> int {
+    return GetTickCount()
+}
+
+func process_id() -> int {
+    return GetCurrentProcessId()
+}

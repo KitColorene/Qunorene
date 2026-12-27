@@ -1,0 +1,105 @@
+# Windows RT_RCDATA resource access.
+# data(id) returns a borrowed pointer owned by the executable image.
+# read(id) returns a private VirtualAlloc copy; release(ptr) frees that copy.
+import memory
+
+wdimport "kernel32.dll" {
+    func __q_GetModuleHandleW(ptr module_name) as GetModuleHandleW -> handle
+    func __q_FindResourceW(handle module, int resource_id, int resource_type) as FindResourceW -> handle
+    func __q_LoadResource(handle module, handle resource) as LoadResource -> handle
+    func __q_LockResource(handle resource) as LockResource -> ptr
+    func __q_SizeofResource(handle module, handle resource) as SizeofResource -> int
+    func __q_CreateFileW(str path, int desired_access, int share_mode, ptr security, int creation, int flags, handle template) as CreateFileW -> handle
+    func __q_WriteFile(handle file, ptr buffer, int bytes, ptr written, ptr overlapped) as WriteFile -> bool
+    func __q_CloseHandle(handle object) as CloseHandle -> bool
+    func __q_DeleteFileW(str path) as DeleteFileW -> bool
+}
+
+func id(int resource_id) -> int {
+    return resource_id
+}
+
+func module_handle() -> int {
+    return __q_GetModuleHandleW(0)
+}
+
+func find(int resource_id) -> int {
+    return __q_FindResourceW(module_handle(), resource_id, 10)
+}
+
+func size(int resource_id) -> int {
+    int module = module_handle()
+    int resource = __q_FindResourceW(module, resource_id, 10)
+    if resource == 0 {
+        return 0
+    }
+    return __q_SizeofResource(module, resource)
+}
+
+# Borrowed pointer into the mapped executable resource section.
+# Do not pass this pointer to memory.free() or resource.release().
+func data(int resource_id) -> int {
+    int module = module_handle()
+    int resource = __q_FindResourceW(module, resource_id, 10)
+    if resource == 0 {
+        return 0
+    }
+    int loaded = __q_LoadResource(module, resource)
+    if loaded == 0 {
+        return 0
+    }
+    return __q_LockResource(loaded)
+}
+
+# Read the entire resource into caller-owned writable memory.
+# The returned buffer must be released with resource.release().
+func read(int resource_id) -> int {
+    int source = data(resource_id)
+    int length = size(resource_id)
+    if source == 0 or length <= 0 {
+        return 0
+    }
+    int buffer = memory.alloc(length)
+    if buffer == 0 {
+        return 0
+    }
+    memory.copy(buffer, source, length)
+    return buffer
+}
+
+func release(int buffer) -> bool {
+    if buffer == 0 { return False }
+    return memory.free(buffer)
+}
+
+# Write the complete resource payload to a file. Existing files are replaced.
+func save(int resource_id, str path) -> bool {
+    int source = data(resource_id)
+    int length = size(resource_id)
+    if source == 0 or length <= 0 { return False }
+    int file = __q_CreateFileW(path, 0x40000000, 0, 0, 2, 0x80, 0)
+    if file == -1 { return False }
+    int written_out = memory.alloc(8)
+    if written_out == 0 {
+        __q_CloseHandle(file)
+        __q_DeleteFileW(path)
+        return False
+    }
+    bool ok = __q_WriteFile(file, source, length, written_out, 0)
+    int written = memory.read_i32(written_out, 0)
+    memory.free(written_out)
+    __q_CloseHandle(file)
+    if not ok or written != length {
+        __q_DeleteFileW(path)
+        return False
+    }
+    return True
+}
+
+func extract(int resource_id, str path) -> bool {
+    return save(resource_id, path)
+}
+
+func delete_file(str path) -> bool {
+    return __q_DeleteFileW(path)
+}

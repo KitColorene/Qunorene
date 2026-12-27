@@ -1,0 +1,1185 @@
+# Qunorene GUI standard library (Windows only).
+# Win32 windows, child controls, event dispatch and the message loop.
+# Handles are represented as int (64-bit pointer-sized values).
+# @defaults MessageBoxW = 0, "", "", 0x00040000
+# @defaults message_box = "Qunorene", 0x00040000
+
+import memory
+import wdmem
+import wdthread
+import file
+
+class __QMOD_gui___GuiRuntime {
+    static int registered = 0
+    static int event_handler = 0
+    static int message_buffer = 0
+    static int previous_proc = 0
+    static int open_dialog_error = 0
+    static int last_translate_result = 0
+}
+
+wdimport "user32.dll" {
+    func __gui_MessageBoxW(int hwnd, str text, str caption, int type) as MessageBoxW -> int
+    func __gui_CreateWindowExW(int ex_style, str class_name, str window_name, int style, int x, int y, int width, int height, int parent, int menu, int instance, int parameter) as CreateWindowExW -> handle
+    func __gui_ShowWindow(int hwnd, int command) as ShowWindow -> bool
+    func __gui_UpdateWindow(int hwnd) as UpdateWindow -> bool
+    func __gui_IsWindowVisible(int hwnd) as IsWindowVisible -> bool
+    func __gui_InvalidateRect(int hwnd, ptr rect, bool erase) as InvalidateRect -> bool
+    func __gui_RedrawWindow(int hwnd, ptr rect, int region, int flags) as RedrawWindow -> bool
+    func __gui_DestroyWindow(int hwnd) as DestroyWindow -> bool
+    func __gui_IsWindow(int hwnd) as IsWindow -> bool
+    func __gui_SetWindowTextW(int hwnd, str text) as SetWindowTextW -> bool
+    func __gui_GetWindowTextLengthW(int hwnd) as GetWindowTextLengthW -> int
+    func __gui_GetWindowTextW(int hwnd, ptr text, int maximum) as GetWindowTextW -> int
+    func __gui_SetWindowPos(int hwnd, int after, int x, int y, int width, int height, int flags) as SetWindowPos -> bool
+    func __gui_EnableWindow(int hwnd, bool enabled) as EnableWindow -> bool
+    func __gui_SetFocus(int hwnd) as SetFocus -> int
+    func __gui_SetForegroundWindow(int hwnd) as SetForegroundWindow -> bool
+    func __gui_GetKeyState(int key) as GetKeyState -> int
+    func __gui_GetClientRect(int hwnd, ptr rect) as GetClientRect -> bool
+    func __gui_SetWindowLongPtrW(int hwnd, int index, ptr value) as SetWindowLongPtrW -> handle
+    func __gui_RegisterClassExW(ptr window_class) as RegisterClassExW -> int
+    func __gui_CallWindowProcW(ptr previous, int hwnd, int message, int wparam, int lparam) as CallWindowProcW -> int
+    func __gui_DefWindowProcW(int hwnd, int message, int wparam, int lparam) as DefWindowProcW -> int
+    func __gui_LoadCursorW(ptr instance, ptr name) as LoadCursorW -> handle
+    func __gui_GetMessageW(ptr message, int hwnd, int minimum, int maximum) as GetMessageW -> hresult
+    func __gui_TranslateMessage(ptr message) as TranslateMessage -> bool
+    func __gui_DispatchMessageW(ptr message) as DispatchMessageW -> int
+    func __gui_PostQuitMessage(int exit_code) as PostQuitMessage -> void
+    func __gui_PostMessageW(int hwnd, int message, int wparam, int lparam) as PostMessageW -> bool
+    func __gui_SendMessageW(int hwnd, int message, int wparam, int lparam) as SendMessageW -> int
+    func __gui_SendMessageString(int hwnd, int message, int wparam, str lparam) as SendMessageW -> int
+    func __gui_CreateMenu() as CreateMenu -> handle
+    func __gui_CreatePopupMenu() as CreatePopupMenu -> handle
+    func __gui_AppendMenuW(int menu, int flags, int item, str text) as AppendMenuW -> bool
+    func __gui_SetMenu(int hwnd, int menu) as SetMenu -> bool
+    func __gui_DrawMenuBar(int hwnd) as DrawMenuBar -> bool
+    func __gui_DestroyMenu(int menu) as DestroyMenu -> bool
+}
+
+wdimport "kernel32.dll" {
+    func __gui_GetModuleHandleW(ptr name) as GetModuleHandleW -> handle
+    # ANSI (A) APIs receive cstr (UTF-8 bytes), never Q str (UTF-16 wide).
+    func __gui_lstrlenA(cstr value) as lstrlenA -> int
+    func __gui_WideCharToMultiByte(int code_page, int flags, ptr wide, int wide_count, ptr output, int output_count, ptr default_char, ptr used_default) as WideCharToMultiByte -> int
+    func __gui_MultiByteToWideChar(int code_page, int flags, str input, int input_count, ptr output, int output_count) as MultiByteToWideChar -> int
+    func __gui_LoadLibraryW(str name) as LoadLibraryW -> handle
+    func __gui_CompareStringA(int locale, int flags, cstr first, int first_count, cstr second, int second_count) as CompareStringA -> int
+}
+
+wdimport "comdlg32.dll" {
+    func __gui_GetOpenFileNameW(ptr options) as GetOpenFileNameW -> bool
+    func __gui_GetSaveFileNameW(ptr options) as GetSaveFileNameW -> bool
+    func __gui_CommDlgExtendedError() as CommDlgExtendedError -> int
+}
+
+# Four-argument callbacks use the Windows x64 window-procedure ABI.
+func __gui_window_proc(int hwnd, int message, int wparam, int lparam) -> int {
+    if message == 2 {
+        if __QMOD_gui___GuiRuntime.event_handler != 0 {
+            __gui_CallWindowProcW(__QMOD_gui___GuiRuntime.event_handler, hwnd, message, wparam, lparam)
+        }
+        __gui_PostQuitMessage(0)
+        return 0
+    }
+    if __QMOD_gui___GuiRuntime.event_handler != 0 {
+        return __gui_CallWindowProcW(__QMOD_gui___GuiRuntime.event_handler, hwnd, message, wparam, lparam)
+    }
+    return __gui_DefWindowProcW(hwnd, message, wparam, lparam)
+}
+
+func __gui_register_class() -> bool {
+    if __QMOD_gui___GuiRuntime.registered != 0 { return True }
+    int window_class = memory.alloc(80)
+    if window_class == 0 { return False }
+    wdmem.write_i32(window_class + 0, 80)
+    wdmem.write_i32(window_class + 4, 3)
+    wdmem.write_ptr(window_class + 8, wdthread.address("__gui_window_proc"))
+    wdmem.write_ptr(window_class + 24, __gui_GetModuleHandleW(0))
+    wdmem.write_ptr(window_class + 40, __gui_LoadCursorW(0, 32512))
+    wdmem.write_ptr(window_class + 48, 6)
+    wdmem.write_ptr(window_class + 64, wdmem.wide_string("QunoreneMainWindow"))
+    int atom = __gui_RegisterClassExW(window_class)
+    memory.free(window_class)
+    if atom == 0 { return False }
+    __QMOD_gui___GuiRuntime.registered = 1
+    return True
+}
+
+func MessageBoxW(int hwnd, str text, str caption, int type) -> int {
+    return __gui_MessageBoxW(hwnd, text, caption, type)
+}
+
+func message_box(str text, str title, int flags) -> int {
+    return MessageBoxW(0, text, title, flags)
+}
+
+# callback must be func handler(int hwnd, int message, int wparam, int lparam) -> int.
+# The handler should call gui.default_proc() for messages it does not consume.
+func set_handler(int callback) -> bool {
+    __QMOD_gui___GuiRuntime.event_handler = callback
+    return True
+}
+
+func default_proc(int hwnd, int message, int wparam, int lparam) -> int {
+    return __gui_DefWindowProcW(hwnd, message, wparam, lparam)
+}
+
+# Creates a top-level window using a registered Qunorene window procedure.
+func create_window(str title, int width, int height) -> int {
+    if not __gui_register_class() { return 0 }
+    # WS_CLIPCHILDREN prevents the main window's background paint from
+    # overwriting child controls that overlap the editor, including the
+    # completion listbox. This can otherwise leave a newly shown list white
+    # until a later mouse interaction invalidates the listbox itself.
+    # 0x02000000 = WS_CLIPCHILDREN; preserve the original window styles.
+    return __gui_CreateWindowExW(0, "QunoreneMainWindow", title, 0x02CF0000, 100, 100, width, height, 0, 0, __gui_GetModuleHandleW(0), 0)
+}
+
+# Client-area dimensions of a window, in device pixels.
+func client_width(int hwnd) -> int {
+    if hwnd == 0 { return 0 }
+    int rect = memory.alloc(16)
+    if rect == 0 { return 0 }
+    bool ok = __gui_GetClientRect(hwnd, rect)
+    int width = 0
+    if ok { width = wdmem.read_i32(rect + 8) - wdmem.read_i32(rect) }
+    memory.free(rect)
+    return width
+}
+
+func client_height(int hwnd) -> int {
+    if hwnd == 0 { return 0 }
+    int rect = memory.alloc(16)
+    if rect == 0 { return 0 }
+    bool ok = __gui_GetClientRect(hwnd, rect)
+    int height = 0
+    if ok { height = wdmem.read_i32(rect + 12) - wdmem.read_i32(rect + 4) }
+    memory.free(rect)
+    return height
+}
+
+func create_control(int parent, str class_name, str text, int control_id) -> int {
+    return __gui_CreateWindowExW(0, class_name, text, 0x50010000, 0, 0, 120, 28, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func create_button(int parent, str text, int control_id) -> int {
+    return __gui_CreateWindowExW(0, "BUTTON", text, 0x50010000, 20, 20, 120, 32, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func create_label(int parent, str text, int control_id) -> int {
+    return __gui_CreateWindowExW(0, "STATIC", text, 0x50000000, 20, 60, 240, 24, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func create_edit(int parent, str text, int control_id) -> int {
+    return __gui_CreateWindowExW(0, "EDIT", text, 0x508110C4, 20, 90, 480, 260, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func show(int hwnd, int command) -> bool {
+    if hwnd == 0 { return False }
+    __gui_ShowWindow(hwnd, command)
+    return __gui_UpdateWindow(hwnd)
+}
+
+func close(int hwnd) -> bool {
+    if hwnd == 0 { return False }
+    return __gui_DestroyWindow(hwnd)
+}
+
+func is_window(int hwnd) -> bool {
+    if hwnd == 0 { return False }
+    return __gui_IsWindow(hwnd)
+}
+
+func set_text(int hwnd, str text) -> bool {
+    # Keep the original Qunorene FFI string marshalling. The wdimport str
+    # parameter is the supported path for passing Q strings to Win32 W APIs.
+    return __gui_SetWindowTextW(hwnd, text)
+}
+
+func get_text(int hwnd) -> str {
+    int chars = __gui_GetWindowTextLengthW(hwnd)
+    int wide = memory.alloc((chars + 1) * 2)
+    if wide == 0 { return "" }
+    __gui_GetWindowTextW(hwnd, wide, chars + 1)
+    int bytes = __gui_WideCharToMultiByte(65001, 0, wide, -1, 0, 0, 0, 0)
+    if bytes <= 0 {
+        memory.free(wide)
+        return ""
+    }
+    int utf8 = memory.alloc(bytes)
+    int slot = memory.alloc(8)
+    if utf8 == 0 or slot == 0 {
+        if utf8 != 0 { memory.free(utf8) }
+        if slot != 0 { memory.free(slot) }
+        memory.free(wide)
+        return ""
+    }
+    __gui_WideCharToMultiByte(65001, 0, wide, -1, utf8, bytes, 0, 0)
+    wdmem.write_ptr(slot, utf8)
+    str result = wdmem.read_cstr(slot)
+    memory.free(slot)
+    # Q strings have process lifetime; keep the returned UTF-8 allocation alive.
+    memory.free(wide)
+    return result
+}
+
+func set_position(int hwnd, int x, int y) -> bool {
+    return __gui_SetWindowPos(hwnd, 0, x, y, 0, 0, 0x0015)
+}
+
+func resize(int hwnd, int width, int height) -> bool {
+    return __gui_SetWindowPos(hwnd, 0, 0, 0, width, height, 0x0016)
+}
+
+func enable(int hwnd, bool enabled) -> bool {
+    return __gui_EnableWindow(hwnd, enabled)
+}
+
+func focus(int hwnd) -> int {
+    return __gui_SetFocus(hwnd)
+}
+
+func post_message(int hwnd, int message, int wparam, int lparam) -> bool {
+    return __gui_PostMessageW(hwnd, message, wparam, lparam)
+}
+
+func send_message(int hwnd, int message, int wparam, int lparam) -> int {
+    return __gui_SendMessageW(hwnd, message, wparam, lparam)
+}
+
+func create_menu() -> int {
+    return __gui_CreateMenu()
+}
+
+func create_popup_menu() -> int {
+    return __gui_CreatePopupMenu()
+}
+
+func append_menu(int menu, int flags, int item, str text) -> bool {
+    return __gui_AppendMenuW(menu, flags, item, text)
+}
+
+func set_menu(int hwnd, int menu) -> bool {
+    if not __gui_SetMenu(hwnd, menu) { return False }
+    return __gui_DrawMenuBar(hwnd)
+}
+
+func destroy_menu(int menu) -> bool {
+    return __gui_DestroyMenu(menu)
+}
+
+# Runs the standard Win32 message pump. Returns WM_QUIT's wParam or -1 on error.
+func message_loop() -> int {
+    int message = memory.alloc(48)
+    if message == 0 { return -1 }
+    __QMOD_gui___GuiRuntime.message_buffer = message
+    int result = 0
+    while True {
+        result = __gui_GetMessageW(message, 0, 0, 0)
+        if result == 0 {
+            int exit_code = wdmem.read_i64(message + 16)
+            memory.free(message)
+            __QMOD_gui___GuiRuntime.message_buffer = 0
+            return exit_code
+        }
+        if result == -1 {
+            memory.free(message)
+            __QMOD_gui___GuiRuntime.message_buffer = 0
+            return -1
+        }
+        if __gui_TranslateMessage(message) {
+            __QMOD_gui___GuiRuntime.last_translate_result = 1
+        } else {
+            __QMOD_gui___GuiRuntime.last_translate_result = 0
+        }
+        __gui_DispatchMessageW(message)
+    }
+    memory.free(message)
+    return 0
+}
+
+func quit(int exit_code) -> void {
+    __gui_PostQuitMessage(exit_code)
+}
+
+# IDE helpers: combo box used by the Qunorene completion picker.
+func create_combo(int parent, int control_id) -> int {
+    return __gui_CreateWindowExW(0, "COMBOBOX", "", 0x50010003, 0, 0, 260, 180, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func combo_add(int combo, str value) -> int {
+    return __gui_SendMessageString(combo, 0x0143, 0, value)
+}
+
+func combo_selection(int combo) -> int {
+    return __gui_SendMessageW(combo, 0x0147, 0, 0)
+}
+
+func combo_select(int combo, int index) -> int {
+    return __gui_SendMessageW(combo, 0x014E, index, 0)
+}
+
+
+# Popup completion listbox helpers. The listbox remains a child of the main window
+# so it can be positioned over the editor without taking keyboard focus.
+func create_listbox(int parent, int control_id) -> int {
+    # WS_CHILD | WS_CLIPSIBLINGS | WS_BORDER | WS_VSCROLL, with
+    # LBS_NOTIFY | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT.
+    return __gui_CreateWindowExW(0, "LISTBOX", "", 0x44A00141, 0, 0, 300, 200, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func list_reset(int listbox) -> int {
+    return __gui_SendMessageW(listbox, 0x0184, 0, 0)
+}
+
+func list_add(int listbox, str value) -> int {
+    return __gui_SendMessageString(listbox, 0x0180, 0, value)
+}
+
+func list_select(int listbox, int index) -> int {
+    return __gui_SendMessageW(listbox, 0x0186, index, 0)
+}
+
+func list_selection(int listbox) -> int {
+    return __gui_SendMessageW(listbox, 0x0188, 0, 0)
+}
+
+func list_set_top(int listbox, int index) -> int {
+    return __gui_SendMessageW(listbox, 0x0197, index, 0)
+}
+
+func list_item_height(int listbox, int height) -> int {
+    return __gui_SendMessageW(listbox, 0x01A0, 0, height)
+}
+
+# Explicitly invalidate and synchronously paint the list after changing its
+# visibility. ShowWindow's return value is the PREVIOUS visibility state, so
+# report IsWindowVisible instead of treating that value as a success flag.
+func redraw(int hwnd) -> bool {
+    if hwnd == 0 { return False }
+    __gui_InvalidateRect(hwnd, 0, True)
+    bool result = __gui_RedrawWindow(hwnd, 0, 0, 0x185)
+    __gui_UpdateWindow(hwnd)
+    return result
+}
+
+func bring_to_front(int hwnd) -> bool {
+    if hwnd == 0 { return False }
+    return __gui_SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0013)
+}
+
+func list_show(int listbox, bool visible) -> bool {
+    if listbox == 0 { return False }
+    if visible {
+        __gui_ShowWindow(listbox, 5)
+        redraw(listbox)
+        return __gui_IsWindowVisible(listbox)
+    }
+    __gui_ShowWindow(listbox, 0)
+    return not __gui_IsWindowVisible(listbox)
+}
+
+# Returns the edit caret's x/y position in the edit control's client coordinates.
+func edit_caret_x(int edit) -> int {
+    int first = memory.alloc(4)
+    int last = memory.alloc(4)
+    if first == 0 or last == 0 {
+        if first != 0 { memory.free(first) }
+        if last != 0 { memory.free(last) }
+        return 0
+    }
+    __gui_SendMessageW(edit, 0x00B0, first, last)
+    int caret = wdmem.read_i32(last)
+    int packed = __gui_SendMessageW(edit, 0x00D6, caret, 0)
+    memory.free(first)
+    memory.free(last)
+    # EM_POSFROMCHAR returns a POINT packed into two signed 16-bit values.
+    # Convert the low word to a signed x coordinate before returning it.
+    int x = packed % 65536
+    if x >= 32768 { x = x - 65536 }
+    return x
+}
+
+func edit_caret_y(int edit) -> int {
+    int first = memory.alloc(4)
+    int last = memory.alloc(4)
+    if first == 0 or last == 0 {
+        if first != 0 { memory.free(first) }
+        if last != 0 { memory.free(last) }
+        return 0
+    }
+    __gui_SendMessageW(edit, 0x00B0, first, last)
+    int caret = wdmem.read_i32(last)
+    int packed = __gui_SendMessageW(edit, 0x00D6, caret, 0)
+    memory.free(first)
+    memory.free(last)
+    # Extract the high word without a cast: integer division by 65536 is
+    # expressed as repeated subtraction so both interpreter and native
+    # compiler accept this code.
+    int y = 0
+    while packed >= 65536 {
+        packed = packed - 65536
+        y = y + 1
+    }
+    return y
+}
+
+# Replace the current selection, or insert at the caret when nothing is selected.
+func insert_or_replace_selection(int edit, str value) -> int {
+    return __gui_SendMessageString(edit, 0x00C2, 1, value)
+}
+
+func create_multiline_edit(int parent, int control_id) -> int {
+    return __gui_CreateWindowExW(0x00000200, "EDIT", "", 0x50B11044, 0, 0, 640, 400, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+# RichEdit support is deliberately exposed as a separate control constructor.
+# The IDE can switch its source editor only after its caret/selection behavior
+# has been validated; existing multiline EDIT controls remain unchanged.
+func create_rich_edit(int parent, int control_id) -> int {
+    int module = __gui_LoadLibraryW("Msftedit.dll")
+    if module == 0 { return 0 }
+    # ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_CHILD | WS_VISIBLE | WS_VSCROLL.
+    # Deliberately omit ES_AUTOHSCROLL so lines wrap like the existing editor.
+    return __gui_CreateWindowExW(0x00000200, "RICHEDIT50W", "", 0x50B11044, 0, 0, 640, 400, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+# Return the RichEdit caret position in client coordinates. RICHEDIT50W uses
+# the Rich Edit 2.0+ form of EM_POSFROMCHAR: wParam is the character index,
+# lParam is unused, and LOWORD/HIWORD of the result contain x/y.
+func rich_caret_x(int edit) -> int {
+    if edit == 0 { return 0 }
+    int selection = memory.alloc(8)
+    if selection == 0 { return 0 }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    int caret = wdmem.read_i32(selection + 4)
+    memory.free(selection)
+    int packed = __gui_SendMessageW(edit, 0x00D6, caret, 0)
+    if packed < 0 { packed = packed + 4294967296 }
+    int x = packed % 65536
+    if x >= 32768 { x = x - 65536 }
+    return x
+}
+
+func rich_caret_y(int edit) -> int {
+    if edit == 0 { return 0 }
+    int selection = memory.alloc(8)
+    if selection == 0 { return 0 }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    int caret = wdmem.read_i32(selection + 4)
+    memory.free(selection)
+    int packed = __gui_SendMessageW(edit, 0x00D6, caret, 0)
+    if packed < 0 { packed = packed + 4294967296 }
+    int y = 0
+    while packed >= 65536 {
+        packed = packed - 65536
+        y = y + 1
+    }
+    if y >= 32768 { y = y - 65536 }
+    return y
+}
+
+# Retrieve RichEdit text in the same internal character coordinates used by
+# EM_EXGETSEL/EM_EXSETSEL. GetWindowTextW expands CR to CRLF, while selection
+# positions count a paragraph break as one character, so ranges drift by one
+# for every preceding newline. EM_GETTEXTEX with GT_RAWTEXT returns the raw
+# internal text and keeps offsets aligned. capacity is in bytes; the return
+# value is the number of UTF-16 code units copied (excluding the terminator).
+func __gui_get_rich_text(int edit, int buffer, int capacity) -> int {
+    if edit == 0 or buffer == 0 or capacity < 4 { return 0 }
+    int options = memory.alloc(32)
+    if options == 0 { return 0 }
+    wdmem.write_i64(options, 0)
+    wdmem.write_i64(options + 8, 0)
+    wdmem.write_i64(options + 16, 0)
+    wdmem.write_i64(options + 24, 0)
+    wdmem.write_i32(options, capacity)
+    wdmem.write_i32(options + 4, 4)
+    wdmem.write_i32(options + 8, 1200)
+    int copied = __gui_SendMessageW(edit, 0x045E, options, buffer)
+    memory.free(options)
+    if copied < 0 { return 0 }
+    return copied
+}
+
+# Diagnostic logger for rich_word_prefix; kept in the GUI module so native
+# calls can be isolated without changing the editor's message routing.
+func __gui_prefix_log(str message) -> void {
+    int handle = file.open("qide_tab_debug.log", "a")
+    if handle != 0 {
+        file.write(handle, message + "\r\n")
+        file.close(handle)
+    }
+}
+
+# Return the ASCII identifier prefix immediately before the RichEdit caret.
+# Text and selection offsets both use RichEdit's internal UTF-16 coordinates.
+func rich_word_prefix(int edit) -> str {
+    __gui_prefix_log("prefix: enter")
+    if edit == 0 { __gui_prefix_log("prefix: null edit") return "" }
+    int selection = memory.alloc(8)
+    __gui_prefix_log("prefix: selection allocated=")
+    int max_length = __gui_GetWindowTextLengthW(edit)
+    __gui_prefix_log("prefix: text length=")
+    int buffer = memory.alloc((max_length + 2) * 2)
+    __gui_prefix_log("prefix: buffer allocated=")
+    if selection == 0 or buffer == 0 {
+        if selection != 0 { memory.free(selection) }
+        if buffer != 0 { memory.free(buffer) }
+        __gui_prefix_log("prefix: allocation failed")
+        return ""
+    }
+    __gui_prefix_log("prefix: before EM_EXGETSEL")
+    int selection_result = __gui_SendMessageW(edit, 0x0434, 0, selection)
+    __gui_prefix_log("prefix: after EM_EXGETSEL result=")
+    int caret = wdmem.read_i32(selection + 4)
+    __gui_prefix_log("prefix: caret=")
+    __gui_prefix_log("prefix: before EM_GETTEXTEX")
+    int length = __gui_get_rich_text(edit, buffer, (max_length + 2) * 2)
+    __gui_prefix_log("prefix: after EM_GETTEXTEX copied=")
+    if caret < 0 { caret = 0 }
+    if caret > length { caret = length }
+    int first = caret
+    int c = 0
+    bool scanning = True
+    while first > 0 and scanning {
+        c = __gui_rich_unit(buffer, first - 1)
+        if not __gui_rich_is_alpha(c) and not __gui_rich_is_digit(c) and c != 95 {
+            scanning = False
+        } else {
+            first = first - 1
+        }
+    }
+    __gui_prefix_log("prefix: scan complete first=")
+    str result = ""
+    int count = caret - first
+    if count > 0 {
+        __gui_prefix_log("prefix: before WideCharToMultiByte size")
+        int bytes = __gui_WideCharToMultiByte(65001, 0, buffer + first * 2, count, 0, 0, 0, 0)
+        __gui_prefix_log("prefix: after WideCharToMultiByte size bytes=")
+        if bytes > 0 {
+            int utf8 = memory.alloc(bytes + 4)
+            int slot = memory.alloc(8)
+            __gui_prefix_log("prefix: conversion buffers allocated")
+            if utf8 != 0 and slot != 0 {
+                __gui_prefix_log("prefix: before WideCharToMultiByte convert")
+                int converted = __gui_WideCharToMultiByte(65001, 0, buffer + first * 2, count, utf8, bytes, 0, 0)
+                __gui_prefix_log("prefix: after WideCharToMultiByte convert=")
+                wdmem.write_i32(utf8 + bytes, 0)
+                __gui_prefix_log("prefix: before pointer conversion")
+                wdmem.write_ptr(slot, utf8)
+                result = "" + wdmem.read_cstr(slot)
+                __gui_prefix_log("prefix: after pointer conversion")
+                memory.free(slot)
+                memory.free(utf8)
+            } else {
+                if utf8 != 0 { memory.free(utf8) }
+                if slot != 0 { memory.free(slot) }
+            }
+        }
+    }
+    memory.free(selection)
+    memory.free(buffer)
+    __gui_prefix_log("prefix: exit")
+    return result
+}
+
+# Return the module name in a dotted completion prefix ("gui" for "gui.ri").
+# Return "" when the caret is not directly after a module-like identifier dot,
+# so ordinary variable.member code does not trigger module completion.
+func rich_module_qualifier(int edit) -> str {
+    if edit == 0 { return "" }
+    int selection = memory.alloc(8)
+    int max_length = __gui_GetWindowTextLengthW(edit)
+    int buffer = memory.alloc((max_length + 2) * 2)
+    if selection == 0 or buffer == 0 {
+        if selection != 0 { memory.free(selection) }
+        if buffer != 0 { memory.free(buffer) }
+        return ""
+    }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    int caret = wdmem.read_i32(selection + 4)
+    memory.free(selection)
+    int length = __gui_get_rich_text(edit, buffer, (max_length + 2) * 2)
+    if caret < 0 { caret = 0 }
+    if caret > length { caret = length }
+    int object_start = caret
+    bool scanning = True
+    while object_start > 0 and scanning {
+        int c = __gui_rich_unit(buffer, object_start - 1)
+        if not __gui_rich_is_alpha(c) and not __gui_rich_is_digit(c) {
+            scanning = False
+        } else {
+            object_start = object_start - 1
+        }
+    }
+    if object_start <= 0 {
+        memory.free(buffer)
+        return ""
+    }
+    if __gui_rich_unit(buffer, object_start - 1) != 46 {
+        memory.free(buffer)
+        return ""
+    }
+    int module_end = object_start - 1
+    int module_start = module_end
+    scanning = True
+    while module_start > 0 and scanning {
+        int before = __gui_rich_unit(buffer, module_start - 1)
+        if not __gui_rich_is_alpha(before) and not __gui_rich_is_digit(before) {
+            scanning = False
+        } else {
+            module_start = module_start - 1
+        }
+    }
+    if module_start >= module_end {
+        memory.free(buffer)
+        return ""
+    }
+    int count = module_end - module_start
+    int bytes = __gui_WideCharToMultiByte(65001, 0, buffer + module_start * 2, count, 0, 0, 0, 0)
+    str result = ""
+    if bytes > 0 {
+        int utf8 = memory.alloc(bytes + 4)
+        int slot = memory.alloc(8)
+        if utf8 != 0 and slot != 0 {
+            __gui_WideCharToMultiByte(65001, 0, buffer + module_start * 2, count, utf8, bytes, 0, 0)
+            wdmem.write_i32(utf8 + bytes, 0)
+            wdmem.write_ptr(slot, utf8)
+            result = "" + wdmem.read_cstr(slot)
+            memory.free(slot)
+            memory.free(utf8)
+        } else {
+            if utf8 != 0 { memory.free(utf8) }
+            if slot != 0 { memory.free(slot) }
+        }
+    }
+    memory.free(buffer)
+    return result
+}
+
+# Select the identifier prefix before the caret so accepting completion replaces it.
+func rich_select_word_prefix(int edit) -> bool {
+    if edit == 0 { return False }
+    int selection = memory.alloc(8)
+    int max_length = __gui_GetWindowTextLengthW(edit)
+    int buffer = memory.alloc((max_length + 2) * 2)
+    if selection == 0 or buffer == 0 {
+        if selection != 0 { memory.free(selection) }
+        if buffer != 0 { memory.free(buffer) }
+        return False
+    }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    int caret = wdmem.read_i32(selection + 4)
+    int length = __gui_get_rich_text(edit, buffer, (max_length + 2) * 2)
+    if caret < 0 { caret = 0 }
+    if caret > length { caret = length }
+    int first = caret
+    int c = 0
+    bool scanning = True
+    while first > 0 and scanning {
+        c = __gui_rich_unit(buffer, first - 1)
+        if not __gui_rich_is_alpha(c) and not __gui_rich_is_digit(c) and c != 95 {
+            scanning = False
+        } else {
+            first = first - 1
+        }
+    }
+    wdmem.write_i32(selection, first)
+    wdmem.write_i32(selection + 4, caret)
+    __gui_SendMessageW(edit, 0x0437, 0, selection)
+    memory.free(selection)
+    memory.free(buffer)
+    return True
+}
+
+# Case-insensitive ASCII prefix comparison for the built-in completion catalogue.
+func string_starts_with(str value, str prefix) -> bool {
+    int count = __gui_lstrlenA(prefix)
+    if count == 0 { return True }
+    if __gui_lstrlenA(value) < count { return False }
+    return __gui_CompareStringA(0x007F, 1, value, count, prefix, count) == 2
+}
+
+func list_set_data(int listbox, int index, int value) -> int {
+    return __gui_SendMessageW(listbox, 0x019A, index, value)
+}
+
+func list_get_data(int listbox, int index) -> int {
+    return __gui_SendMessageW(listbox, 0x0199, index, 0)
+}
+
+func rich_set_range_color(int edit, int first, int last, int color) -> bool {
+    if edit == 0 or first < 0 or last <= first { return False }
+    int selection = memory.alloc(8)
+    int range = memory.alloc(8)
+    int format = memory.alloc(116)
+    if selection == 0 or range == 0 or format == 0 {
+        if selection != 0 { memory.free(selection) }
+        if range != 0 { memory.free(range) }
+        if format != 0 { memory.free(format) }
+        return False
+    }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    wdmem.write_i32(range + 0, first)
+    wdmem.write_i32(range + 4, last)
+    int clear_index = 0
+    while clear_index < 29 {
+        wdmem.write_i32(format + clear_index * 4, 0)
+        clear_index = clear_index + 1
+    }
+    wdmem.write_i32(format + 0, 116)
+    wdmem.write_i32(format + 4, 0x40000000)
+    wdmem.write_i32(format + 20, color)
+    __gui_SendMessageW(edit, 0x0437, 0, range)
+    int applied = __gui_SendMessageW(edit, 0x0444, 1, format)
+    __gui_SendMessageW(edit, 0x0437, 0, selection)
+    memory.free(selection)
+    memory.free(range)
+    memory.free(format)
+    return applied != 0
+}
+
+
+
+# Read one UTF-16 code unit. The low 16 bits of a 32-bit load at
+# buffer + index*2 are the requested code unit. Masking with % 65536 avoids
+# integer division, because Qunorene '/' yields a float in the interpreter.
+# This keeps the helper identical in interpreter and native builds.
+func __gui_rich_unit(int buffer, int index) -> int {
+    if index < 0 { return 0 }
+    int packed = wdmem.read_i32(buffer + index * 2)
+    if packed < 0 { packed = packed + 4294967296 }
+    return packed % 65536
+}
+
+func __gui_rich_is_alpha(int c) -> bool {
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+}
+
+func __gui_rich_is_digit(int c) -> bool {
+    return c >= 48 and c <= 57
+}
+
+func __gui_rich_is_keyword(int buffer, int first, int last) -> bool {
+    int n = last - first
+    if n == 2 {
+        if __gui_rich_unit(buffer, first) == 105 and __gui_rich_unit(buffer, first + 1) == 102 { return True }
+        if __gui_rich_unit(buffer, first) == 111 and __gui_rich_unit(buffer, first + 1) == 114 { return True }
+    }
+    if n == 3 {
+        if __gui_rich_unit(buffer, first) == 97 and __gui_rich_unit(buffer, first + 1) == 110 and __gui_rich_unit(buffer, first + 2) == 100 { return True }
+        if __gui_rich_unit(buffer, first) == 110 and __gui_rich_unit(buffer, first + 1) == 111 and __gui_rich_unit(buffer, first + 2) == 116 { return True }
+    }
+    if n == 4 {
+        if __gui_rich_unit(buffer, first) == 102 and __gui_rich_unit(buffer, first + 1) == 117 and __gui_rich_unit(buffer, first + 2) == 110 and __gui_rich_unit(buffer, first + 3) == 99 { return True }
+        if __gui_rich_unit(buffer, first) == 101 and __gui_rich_unit(buffer, first + 1) == 108 and __gui_rich_unit(buffer, first + 2) == 105 and __gui_rich_unit(buffer, first + 3) == 102 { return True }
+        if __gui_rich_unit(buffer, first) == 101 and __gui_rich_unit(buffer, first + 1) == 108 and __gui_rich_unit(buffer, first + 2) == 115 and __gui_rich_unit(buffer, first + 3) == 101 { return True }
+        if __gui_rich_unit(buffer, first) == 84 and __gui_rich_unit(buffer, first + 1) == 114 and __gui_rich_unit(buffer, first + 2) == 117 and __gui_rich_unit(buffer, first + 3) == 101 { return True }
+    }
+    if n == 5 {
+        if __gui_rich_unit(buffer, first) == 119 and __gui_rich_unit(buffer, first + 1) == 104 and __gui_rich_unit(buffer, first + 2) == 105 and __gui_rich_unit(buffer, first + 3) == 108 and __gui_rich_unit(buffer, first + 4) == 101 { return True }
+        if __gui_rich_unit(buffer, first) == 70 and __gui_rich_unit(buffer, first + 1) == 97 and __gui_rich_unit(buffer, first + 2) == 108 and __gui_rich_unit(buffer, first + 3) == 115 and __gui_rich_unit(buffer, first + 4) == 101 { return True }
+        if __gui_rich_unit(buffer, first) == 99 and __gui_rich_unit(buffer, first + 1) == 108 and __gui_rich_unit(buffer, first + 2) == 97 and __gui_rich_unit(buffer, first + 3) == 115 and __gui_rich_unit(buffer, first + 4) == 115 { return True }
+    }
+    if n == 6 {
+        if __gui_rich_unit(buffer, first) == 114 and __gui_rich_unit(buffer, first + 1) == 101 and __gui_rich_unit(buffer, first + 2) == 116 and __gui_rich_unit(buffer, first + 3) == 117 and __gui_rich_unit(buffer, first + 4) == 114 and __gui_rich_unit(buffer, first + 5) == 110 { return True }
+        if __gui_rich_unit(buffer, first) == 105 and __gui_rich_unit(buffer, first + 1) == 109 and __gui_rich_unit(buffer, first + 2) == 112 and __gui_rich_unit(buffer, first + 3) == 111 and __gui_rich_unit(buffer, first + 4) == 114 and __gui_rich_unit(buffer, first + 5) == 116 { return True }
+        if __gui_rich_unit(buffer, first) == 115 and __gui_rich_unit(buffer, first + 1) == 116 and __gui_rich_unit(buffer, first + 2) == 97 and __gui_rich_unit(buffer, first + 3) == 116 and __gui_rich_unit(buffer, first + 4) == 105 and __gui_rich_unit(buffer, first + 5) == 99 { return True }
+        if __gui_rich_unit(buffer, first) == 103 and __gui_rich_unit(buffer, first + 1) == 108 and __gui_rich_unit(buffer, first + 2) == 111 and __gui_rich_unit(buffer, first + 3) == 98 and __gui_rich_unit(buffer, first + 4) == 97 and __gui_rich_unit(buffer, first + 5) == 108 { return True }
+    }
+    if n == 8 {
+        if __gui_rich_unit(buffer, first) == 111 and __gui_rich_unit(buffer, first + 1) == 118 and __gui_rich_unit(buffer, first + 2) == 101 and __gui_rich_unit(buffer, first + 3) == 114 and __gui_rich_unit(buffer, first + 4) == 114 and __gui_rich_unit(buffer, first + 5) == 105 and __gui_rich_unit(buffer, first + 6) == 100 and __gui_rich_unit(buffer, first + 7) == 101 { return True }
+    }
+    return False
+}
+
+func __gui_rich_is_type(int buffer, int first, int last) -> bool {
+    int n = last - first
+    if n == 3 {
+        if __gui_rich_unit(buffer, first) == 105 and __gui_rich_unit(buffer, first + 1) == 110 and __gui_rich_unit(buffer, first + 2) == 116 { return True }
+        if __gui_rich_unit(buffer, first) == 115 and __gui_rich_unit(buffer, first + 1) == 116 and __gui_rich_unit(buffer, first + 2) == 114 { return True }
+    }
+    if n == 4 {
+        if __gui_rich_unit(buffer, first) == 98 and __gui_rich_unit(buffer, first + 1) == 111 and __gui_rich_unit(buffer, first + 2) == 111 and __gui_rich_unit(buffer, first + 3) == 108 { return True }
+        if __gui_rich_unit(buffer, first) == 118 and __gui_rich_unit(buffer, first + 1) == 111 and __gui_rich_unit(buffer, first + 2) == 105 and __gui_rich_unit(buffer, first + 3) == 100 { return True }
+    }
+    if n == 5 {
+        if __gui_rich_unit(buffer, first) == 102 and __gui_rich_unit(buffer, first + 1) == 108 and __gui_rich_unit(buffer, first + 2) == 111 and __gui_rich_unit(buffer, first + 3) == 97 and __gui_rich_unit(buffer, first + 4) == 116 { return True }
+    }
+    return False
+}
+
+# Scan and color [first, last) of a RichEdit text buffer. Q identifiers,
+# strings and comments never cross a paragraph break, so one logical line can
+# be re-tokenized independently. RichEdit scrolls to a selected range when
+# EM_SETCHARFORMAT is applied, so save and restore the scroll position.
+func __gui_rich_scan(int edit, int buffer, int first, int last) -> bool {
+    if edit == 0 or buffer == 0 or first < 0 or last < first { return False }
+    int scroll = memory.alloc(8)
+    if scroll == 0 { return False }
+    wdmem.write_i32(scroll, 0)
+    wdmem.write_i32(scroll + 4, 0)
+    __gui_SendMessageW(edit, 0x04DD, 0, scroll)
+    bool success = True
+    if last > first {
+        if not rich_set_range_color(edit, first, last, 0x00000000) { success = False }
+    }
+    int i = first
+    while i < last {
+        int c = __gui_rich_unit(buffer, i)
+        int start = 0
+        bool consumed = False
+        if c == 34 or c == 39 {
+            int quote = c
+            start = i
+            i = i + 1
+            bool escaped = False
+            bool scanning_string = True
+            while i < last and scanning_string {
+                c = __gui_rich_unit(buffer, i)
+                if c == 13 or c == 10 {
+                    scanning_string = False
+                } elif c == quote and not escaped {
+                    i = i + 1
+                    scanning_string = False
+                } else {
+                    if c == 92 and not escaped { escaped = True } else { escaped = False }
+                    i = i + 1
+                }
+            }
+            if not rich_set_range_color(edit, start, i, 0x00008000) { success = False }
+            consumed = True
+        }
+        if not consumed and c == 35 {
+            start = i
+            while i < last and __gui_rich_unit(buffer, i) != 13 and __gui_rich_unit(buffer, i) != 10 { i = i + 1 }
+            if not rich_set_range_color(edit, start, i, 0x00808080) { success = False }
+            consumed = True
+        }
+        if not consumed and c == 38 {
+            start = i
+            int j = i + 1
+            while j < last and __gui_rich_is_alpha(__gui_rich_unit(buffer, j)) { j = j + 1 }
+            if j > start + 1 {
+                if not rich_set_range_color(edit, start, j, 0x000000FF) { success = False }
+            }
+            i = j
+            consumed = True
+        }
+        if not consumed and __gui_rich_is_alpha(c) {
+            start = i
+            i = i + 1
+            bool scanning_identifier = True
+            while i < last and scanning_identifier {
+                c = __gui_rich_unit(buffer, i)
+                if not __gui_rich_is_alpha(c) and not __gui_rich_is_digit(c) {
+                    scanning_identifier = False
+                } else {
+                    i = i + 1
+                }
+            }
+            if __gui_rich_is_type(buffer, start, i) {
+                if not rich_set_range_color(edit, start, i, 0x00D8BFD8) { success = False }
+            } else {
+                if __gui_rich_is_keyword(buffer, start, i) {
+                    if not rich_set_range_color(edit, start, i, 0x0000C0FF) { success = False }
+                }
+            }
+            consumed = True
+        }
+        if not consumed { i = i + 1 }
+    }
+    __gui_SendMessageW(edit, 0x04DE, 0, scroll)
+    memory.free(scroll)
+    return success
+}
+
+# Re-tokenize the visible document using the language's actual lexical rules:
+# comments end at newline; quoted strings are scanned first and honor backslash
+# escapes, so '#' inside a string never becomes a comment. RichEdit offsets are
+# UTF-16 code units, including when the source contains non-ASCII text.
+func rich_highlight(int edit) -> bool {
+    if edit == 0 { return False }
+    int max_length = __gui_GetWindowTextLengthW(edit)
+    int buffer = memory.alloc((max_length + 2) * 2)
+    if buffer == 0 { return False }
+    int length = __gui_get_rich_text(edit, buffer, (max_length + 2) * 2)
+    bool success = __gui_rich_scan(edit, buffer, 0, length)
+    memory.free(buffer)
+    return success
+}
+
+# Re-tokenize only the logical line containing the caret. When
+# include_previous is true, refresh the preceding line too (used after Enter,
+# which splits one logical line into two).
+func rich_highlight_line(int edit, bool include_previous) -> bool {
+    if edit == 0 { return False }
+    int max_length = __gui_GetWindowTextLengthW(edit)
+    int buffer = memory.alloc((max_length + 2) * 2)
+    if buffer == 0 { return False }
+    int length = __gui_get_rich_text(edit, buffer, (max_length + 2) * 2)
+    int selection = memory.alloc(8)
+    if selection == 0 {
+        memory.free(buffer)
+        return False
+    }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    int caret = wdmem.read_i32(selection + 4)
+    memory.free(selection)
+    if caret < 0 { caret = 0 }
+    if caret > length { caret = length }
+    int first = caret
+    bool scanning = True
+    while first > 0 and scanning {
+        int previous = __gui_rich_unit(buffer, first - 1)
+        if previous == 13 or previous == 10 {
+            scanning = False
+        } else {
+            first = first - 1
+        }
+    }
+    if include_previous and first > 0 {
+        first = first - 1
+        scanning = True
+        while first > 0 and scanning {
+            int before_previous = __gui_rich_unit(buffer, first - 1)
+            if before_previous == 13 or before_previous == 10 {
+                scanning = False
+            } else {
+                first = first - 1
+            }
+        }
+    }
+    int last = caret
+    scanning = True
+    while last < length and scanning {
+        int following = __gui_rich_unit(buffer, last)
+        if following == 13 or following == 10 {
+            scanning = False
+        } else {
+            last = last + 1
+        }
+    }
+    bool success = __gui_rich_scan(edit, buffer, first, last)
+    memory.free(buffer)
+    return success
+}
+
+# Diagnostic helper: read the actual RichEdit text color on a range.
+# Returns -1 when the range cannot be queried.
+func rich_get_range_color(int edit, int first, int last) -> int {
+    if edit == 0 or first < 0 or last <= first { return -1 }
+    int selection = memory.alloc(8)
+    int range = memory.alloc(8)
+    int format = memory.alloc(116)
+    if selection == 0 or range == 0 or format == 0 {
+        if selection != 0 { memory.free(selection) }
+        if range != 0 { memory.free(range) }
+        if format != 0 { memory.free(format) }
+        return -1
+    }
+    __gui_SendMessageW(edit, 0x0434, 0, selection)
+    wdmem.write_i32(range + 0, first)
+    wdmem.write_i32(range + 4, last)
+    int clear_index = 0
+    while clear_index < 29 {
+        wdmem.write_i32(format + clear_index * 4, 0)
+        clear_index = clear_index + 1
+    }
+    wdmem.write_i32(format + 0, 116)
+    __gui_SendMessageW(edit, 0x0437, 0, range)
+    int queried = __gui_SendMessageW(edit, 0x043A, 1, format)
+    int color = -1
+    if queried != 0 { color = wdmem.read_i32(format + 20) }
+    __gui_SendMessageW(edit, 0x0437, 0, selection)
+    memory.free(selection)
+    memory.free(range)
+    memory.free(format)
+    return color
+}
+
+func rich_debug_func_color(int edit) -> int {
+    if edit == 0 or __gui_GetWindowTextLengthW(edit) < 4 { return -1 }
+    int buffer = memory.alloc(12)
+    if buffer == 0 { return -1 }
+    __gui_GetWindowTextW(edit, buffer, 5)
+    bool is_func = __gui_rich_unit(buffer, 0) == 102 and __gui_rich_unit(buffer, 1) == 117 and __gui_rich_unit(buffer, 2) == 110 and __gui_rich_unit(buffer, 3) == 99
+    memory.free(buffer)
+    if not is_func { return -1 }
+    return rich_get_range_color(edit, 0, 4)
+}
+
+func create_line_edit(int parent, int control_id) -> int {
+    return __gui_CreateWindowExW(0, "EDIT", "", 0x50010080, 0, 0, 500, 26, parent, control_id, __gui_GetModuleHandleW(0), 0)
+}
+
+func subclass(int hwnd, int callback) -> int {
+    __QMOD_gui___GuiRuntime.previous_proc = __gui_SetWindowLongPtrW(hwnd, -4, callback)
+    return __QMOD_gui___GuiRuntime.previous_proc
+}
+
+func call_previous_proc(int hwnd, int message, int wparam, int lparam) -> int {
+    return __gui_CallWindowProcW(__QMOD_gui___GuiRuntime.previous_proc, hwnd, message, wparam, lparam)
+}
+
+func set_previous_proc(int previous) -> void {
+    __QMOD_gui___GuiRuntime.previous_proc = previous
+}
+
+
+# Opens the standard Windows Explorer-style file picker.
+# Returns an empty string when the user cancels or the dialog fails.
+func open_file_dialog(int owner) -> str {
+    __QMOD_gui___GuiRuntime.open_dialog_error = 0
+    if owner != 0 {
+        __gui_ShowWindow(owner, 5)
+        __gui_SetForegroundWindow(owner)
+    }
+    int options = memory.alloc(152)
+    int file_buffer = memory.alloc(65536)
+    if options == 0 or file_buffer == 0 {
+        if options != 0 { memory.free(options) }
+        if file_buffer != 0 { memory.free(file_buffer) }
+        return ""
+    }
+    int title_ptr = wdmem.wide_string("打开 Qunorene 源文件")
+    int extension_ptr = wdmem.wide_string("qu")
+    wdmem.write_i32(file_buffer, 0)
+    wdmem.write_i32(options + 0, 152)
+    wdmem.write_ptr(options + 8, owner)
+    wdmem.write_ptr(options + 16, 0)
+    wdmem.write_ptr(options + 24, 0)
+    wdmem.write_ptr(options + 32, 0)
+    wdmem.write_i32(options + 40, 0)
+    wdmem.write_i32(options + 44, 1)
+    wdmem.write_ptr(options + 48, file_buffer)
+    wdmem.write_i32(options + 56, 32768)
+    wdmem.write_ptr(options + 64, 0)
+    wdmem.write_i32(options + 72, 0)
+    wdmem.write_ptr(options + 80, 0)
+    wdmem.write_ptr(options + 88, title_ptr)
+    wdmem.write_i32(options + 96, 0x00080000 + 0x00001000 + 0x00000800 + 0x00000008)
+    wdmem.write_ptr(options + 104, extension_ptr)
+    bool selected = __gui_GetOpenFileNameW(options)
+    if not selected {
+        __QMOD_gui___GuiRuntime.open_dialog_error = __gui_CommDlgExtendedError()
+    }
+    str path = ""
+    if selected {
+        int bytes = __gui_WideCharToMultiByte(65001, 0, file_buffer, -1, 0, 0, 0, 0)
+        if bytes > 0 {
+            int utf8 = memory.alloc(bytes)
+            int slot = memory.alloc(8)
+            if utf8 != 0 and slot != 0 {
+                __gui_WideCharToMultiByte(65001, 0, file_buffer, -1, utf8, bytes, 0, 0)
+                wdmem.write_ptr(slot, utf8)
+                path = wdmem.read_cstr(slot)
+                # read_cstr returns a Q string backed by this UTF-8 allocation.
+                # Keep it alive for the lifetime of the returned string.
+            }
+            # Do not free utf8 here: the returned Q string points into it.
+            if slot != 0 { memory.free(slot) }
+        }
+    }
+    memory.free(file_buffer)
+    memory.free(options)
+    return path
+}
+
+func open_file_dialog_error() -> int {
+    return __QMOD_gui___GuiRuntime.open_dialog_error
+}
+
+# Opens the standard Windows Save As dialog.
+# Returns an empty string when cancelled or failed.
+func save_file_dialog(int owner) -> str {
+    __QMOD_gui___GuiRuntime.open_dialog_error = 0
+    if owner != 0 {
+        __gui_ShowWindow(owner, 5)
+        __gui_SetForegroundWindow(owner)
+    }
+    int options = memory.alloc(152)
+    int file_buffer = memory.alloc(65536)
+    if options == 0 or file_buffer == 0 {
+        if options != 0 { memory.free(options) }
+        if file_buffer != 0 { memory.free(file_buffer) }
+        return ""
+    }
+    int title_ptr = wdmem.wide_string("保存 Qunorene 源文件")
+    int extension_ptr = wdmem.wide_string("qu")
+    int filter_ptr = wdmem.wide_string("Qunorene(*.qu)\u0000*.qu\u0000")
+    # Default file name: 未命名.qu (UTF-16LE code units).
+    wdmem.write_i32(file_buffer + 0, 0x547D672A)
+    wdmem.write_i32(file_buffer + 4, 0x002E540D)
+    wdmem.write_i32(file_buffer + 8, 0x00750071)
+    wdmem.write_i32(file_buffer + 12, 0)
+    wdmem.write_i32(options + 0, 152)
+    wdmem.write_ptr(options + 8, owner)
+    wdmem.write_ptr(options + 16, 0)
+    wdmem.write_ptr(options + 24, filter_ptr)
+    wdmem.write_ptr(options + 32, 0)
+    wdmem.write_i32(options + 40, 0)
+    wdmem.write_i32(options + 44, 1)
+    wdmem.write_ptr(options + 48, file_buffer)
+    wdmem.write_i32(options + 56, 32768)
+    wdmem.write_ptr(options + 64, 0)
+    wdmem.write_i32(options + 72, 0)
+    wdmem.write_ptr(options + 80, 0)
+    wdmem.write_ptr(options + 88, title_ptr)
+    # OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY |
+    # OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR
+    wdmem.write_i32(options + 96, 0x00080000 + 0x00000800 + 0x00000004 + 0x00000002 + 0x00000008)
+    wdmem.write_ptr(options + 104, extension_ptr)
+    bool selected = __gui_GetSaveFileNameW(options)
+    if not selected {
+        __QMOD_gui___GuiRuntime.open_dialog_error = __gui_CommDlgExtendedError()
+    }
+    str path = ""
+    if selected {
+        int bytes = __gui_WideCharToMultiByte(65001, 0, file_buffer, -1, 0, 0, 0, 0)
+        if bytes > 0 {
+            int utf8 = memory.alloc(bytes)
+            int slot = memory.alloc(8)
+            if utf8 != 0 and slot != 0 {
+                __gui_WideCharToMultiByte(65001, 0, file_buffer, -1, utf8, bytes, 0, 0)
+                wdmem.write_ptr(slot, utf8)
+                path = wdmem.read_cstr(slot)
+                # Keep utf8 alive: the returned Q string points into it.
+            }
+            if slot != 0 { memory.free(slot) }
+        }
+    }
+    memory.free(file_buffer)
+    memory.free(options)
+    return path
+}
+
+func save_file_dialog_error() -> int {
+    return __QMOD_gui___GuiRuntime.open_dialog_error
+}
+
+# Replaces the current editor selection; with no selection this inserts at the caret.
+func replace_selection(int edit, str value) -> int {
+    return __gui_SendMessageString(edit, 0x00C2, 1, value)
+}
+
+func string_length(str value) -> int {
+    # UTF-8 byte length. The ANSI wdimport receives cstr, not a wide Q str.
+    return __gui_lstrlenA(value)
+}
+
+func combo_show(int combo, bool visible) -> int {
+    int value = 0
+    if visible { value = 1 }
+    return __gui_SendMessageW(combo, 0x014F, value, 0)
+}
+
+func key_down(int key) -> bool {
+    return __gui_GetKeyState(key) < 0
+}
+
+func last_translate_result() -> int {
+    return __QMOD_gui___GuiRuntime.last_translate_result
+}

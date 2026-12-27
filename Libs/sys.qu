@@ -1,0 +1,252 @@
+# Windows process information implemented through generic wdimport.
+import memory
+import strarray
+wdimport "kernel32.dll"{
+    func __q_GetCurrentProcessId() as GetCurrentProcessId -> int
+    func __q_GetTickCount() as GetTickCount -> int
+    func __q_GetTickCount64() as GetTickCount64 -> int
+    func __q_GetCommandLineW() as GetCommandLineW -> wstr
+    func __q_ExitProcess(int code) as ExitProcess -> void
+}
+
+func process_id() -> int {
+    return __q_GetCurrentProcessId()
+}
+
+func platform_name() -> str {
+    return "win32"
+}
+
+func version_string() -> str {
+    return "Qunorene 0.24.12"
+}
+
+func max_size() -> int {
+    return 9223372036854775807
+}
+
+func machine_name() -> str {
+    return "AMD64"
+}
+
+func tick_count() -> int {
+    return __q_GetTickCount()
+}
+
+func exit(int code) -> void {
+    __q_ExitProcess(code)
+}
+
+func tick_count64() -> int {
+    return __q_GetTickCount64()
+}
+
+func command_line() -> str {
+    return __q_GetCommandLineW()
+}
+
+# Returns an opaque strarray handle with argv[0] set to this executable's full path,
+# followed by the command-line arguments. Release it with strarray.free_owned().
+wdimport "shell32.dll"{
+    func __q_CommandLineToArgvW(ptr command_line, ptr argument_count) as CommandLineToArgvW -> ptr
+}
+wdimport "kernel32.dll"{
+    func __q_LocalFree(ptr memory_block) as LocalFree -> ptr
+    func __q_GetCommandLineRaw() as GetCommandLineW -> ptr
+    func __q_GetModuleFileNameW(ptr module, ptr filename, int size) as GetModuleFileNameW -> int
+    func __q_WideCharToMultiByte(int code_page, int flags, ptr wide_text, int wide_count, ptr output, int output_size, ptr default_char, ptr used_default) as WideCharToMultiByte -> int
+}
+
+func __q_sys_wide_to_utf8(int wide_text) -> int {
+    int output = memory.alloc(131072)
+    if output == 0 { return 0 }
+    int written = __q_WideCharToMultiByte(65001, 0, wide_text, -1, output, 131072, 0, 0)
+    if written <= 0 {
+        memory.free(output)
+        return 0
+    }
+    return output
+}
+
+func __q_sys_executable_path() -> int {
+    # 65536 UTF-16 code units covers the Windows extended-length path limit.
+    int wide_buffer = memory.alloc(131072)
+    if wide_buffer == 0 { return 0 }
+    int length = __q_GetModuleFileNameW(0, wide_buffer, 65536)
+    if length <= 0 or length >= 65535 {
+        memory.free(wide_buffer)
+        return 0
+    }
+    int result = __q_sys_wide_to_utf8(wide_buffer)
+    memory.free(wide_buffer)
+    return result
+}
+
+func argv() -> int {
+    int count_buffer = memory.alloc(8)
+    if count_buffer == 0 { return 0 }
+    memory.write_i64(count_buffer, 0, 0)
+    int command_line = __q_GetCommandLineRaw()
+    int native_argv = __q_CommandLineToArgvW(command_line, count_buffer)
+    if native_argv == 0 {
+        memory.free(count_buffer)
+        return 0
+    }
+    int count = memory.read_i64(count_buffer, 0)
+    int result = strarray.new(count)
+    if result == 0 {
+        __q_LocalFree(native_argv)
+        memory.free(count_buffer)
+        return 0
+    }
+    int executable = __q_sys_executable_path()
+    if executable == 0 or not strarray.append_ptr(result, executable) {
+        if executable != 0 { memory.free(executable) }
+        strarray.free_owned(result)
+        __q_LocalFree(native_argv)
+        memory.free(count_buffer)
+        return 0
+    }
+    int index = 1
+    while index < count {
+        int wide_arg = memory.read_ptr(native_argv, index * 8)
+        int argument = __q_sys_wide_to_utf8(wide_arg)
+        if argument == 0 or not strarray.append_ptr(result, argument) {
+            if argument != 0 { memory.free(argument) }
+            strarray.free_owned(result)
+            __q_LocalFree(native_argv)
+            memory.free(count_buffer)
+            return 0
+        }
+        index = index + 1
+    }
+    __q_LocalFree(native_argv)
+    memory.free(count_buffer)
+    return result
+}
+
+# Native process management. Process handles are opaque Qunorene-owned records.
+# start() inherits no console handles. start_capture() redirects stdout/stderr
+# to the named files; the files can be read with file.open() after wait().
+wdimport "kernel32.dll"{
+    func __q_sys_CreateProcessW(ptr application, str command_line, ptr process_attributes, ptr thread_attributes, bool inherit_handles, int creation_flags, ptr environment, str working_directory, ptr startup_info, ptr process_info) as CreateProcessW -> bool
+    func __q_sys_WaitForSingleObject(handle object, int milliseconds) as WaitForSingleObject -> int
+    func __q_sys_GetExitCodeProcess(handle process, ptr exit_code) as GetExitCodeProcess -> bool
+    func __q_sys_TerminateProcess(handle process, int exit_code) as TerminateProcess -> bool
+    func __q_sys_CloseHandle(handle object) as CloseHandle -> bool
+    func __q_sys_CreateFileW(str path, int access, int share, ptr security, int creation, int flags, handle template) as CreateFileW -> handle
+    func __q_sys_lstrlenA(cstr value) as lstrlenA -> int
+}
+
+func __q_sys_start_internal(str command_line, str working_directory, str stdout_path, str stderr_path) -> int {
+    bool capture = __q_sys_lstrlenA(stdout_path) > 0 and __q_sys_lstrlenA(stderr_path) > 0
+    int startup = memory.alloc(104)
+    int process_info = memory.alloc(24)
+    int security = memory.alloc(24)
+    int record = memory.alloc(32)
+    if startup == 0 or process_info == 0 or security == 0 or record == 0 {
+        if startup != 0 { memory.free(startup) }
+        if process_info != 0 { memory.free(process_info) }
+        if security != 0 { memory.free(security) }
+        if record != 0 { memory.free(record) }
+        return 0
+    }
+    memory.write_i32(startup, 0, 104)
+    memory.write_i32(security, 0, 24)
+    memory.write_i32(security, 16, 1)
+    int input_handle = 0
+    int output_handle = 0
+    int error_handle = 0
+    if capture {
+        input_handle = __q_sys_CreateFileW("NUL", 0x80000000, 3, security, 3, 0x80, 0)
+        output_handle = __q_sys_CreateFileW(stdout_path, 0x40000000, 1, security, 2, 0x80, 0)
+        error_handle = __q_sys_CreateFileW(stderr_path, 0x40000000, 1, security, 2, 0x80, 0)
+        if input_handle == -1 or output_handle == -1 or error_handle == -1 {
+            if input_handle != -1 and input_handle != 0 { __q_sys_CloseHandle(input_handle) }
+            if output_handle != -1 and output_handle != 0 { __q_sys_CloseHandle(output_handle) }
+            if error_handle != -1 and error_handle != 0 { __q_sys_CloseHandle(error_handle) }
+            memory.free(startup)
+            memory.free(process_info)
+            memory.free(security)
+            memory.free(record)
+            return 0
+        }
+        memory.write_i32(startup, 60, 0x100)
+        memory.write_ptr(startup, 80, input_handle)
+        memory.write_ptr(startup, 88, output_handle)
+        memory.write_ptr(startup, 96, error_handle)
+    }
+    int flags = 0x08000000
+    bool created = __q_sys_CreateProcessW(0, command_line, 0, 0, capture, flags, 0, working_directory, startup, process_info)
+    if input_handle != 0 { __q_sys_CloseHandle(input_handle) }
+    if output_handle != 0 { __q_sys_CloseHandle(output_handle) }
+    if error_handle != 0 { __q_sys_CloseHandle(error_handle) }
+    memory.free(startup)
+    memory.free(security)
+    if not created {
+        memory.free(process_info)
+        memory.free(record)
+        return 0
+    }
+    memory.write_ptr(record, 0, memory.read_ptr(process_info, 0))
+    memory.write_ptr(record, 8, memory.read_ptr(process_info, 8))
+    memory.write_i32(record, 16, memory.read_i32(process_info, 16))
+    memory.write_i32(record, 20, memory.read_i32(process_info, 20))
+    memory.write_i32(record, 24, 1)
+    memory.free(process_info)
+    return record
+}
+
+# command_line must include the executable name and any required quoting.
+# working_directory must be a valid, non-empty directory path.
+func start(str command_line, str working_directory) -> int {
+    return __q_sys_start_internal(command_line, working_directory, "", "")
+}
+
+# Redirects standard output and standard error to separate files. The child
+# process is hidden. Wait for completion before reading the files.
+func start_capture(str command_line, str working_directory, str stdout_path, str stderr_path) -> int {
+    if __q_sys_lstrlenA(stdout_path) == 0 or __q_sys_lstrlenA(stderr_path) == 0 { return 0 }
+    return __q_sys_start_internal(command_line, working_directory, stdout_path, stderr_path)
+}
+
+# Waits for the process. timeout_ms=-1 means infinite. Returns true only when exited.
+func wait(int process, int timeout_ms) -> bool {
+    if process == 0 or memory.read_i32(process, 24) == 0 { return False }
+    int milliseconds = timeout_ms
+    if milliseconds < 0 { milliseconds = 0xFFFFFFFF }
+    return __q_sys_WaitForSingleObject(memory.read_ptr(process, 0), milliseconds) == 0
+}
+
+# Returns 259 (STILL_ACTIVE) while the process is running, or its exit code.
+func child_process_id(int process) -> int {
+    if process == 0 or memory.read_i32(process, 24) == 0 { return -1 }
+    return memory.read_i32(process, 16)
+}
+
+func exit_code(int process) -> int {
+    if process == 0 or memory.read_i32(process, 24) == 0 { return -1 }
+    int output = memory.alloc(4)
+    if output == 0 { return -1 }
+    bool ok = __q_sys_GetExitCodeProcess(memory.read_ptr(process, 0), output)
+    int result = -1
+    if ok { result = memory.read_i32(output, 0) }
+    memory.free(output)
+    return result
+}
+
+func terminate(int process, int exit_value) -> bool {
+    if process == 0 or memory.read_i32(process, 24) == 0 { return False }
+    return __q_sys_TerminateProcess(memory.read_ptr(process, 0), exit_value)
+}
+
+func close_process(int process) -> bool {
+    if process == 0 or memory.read_i32(process, 24) == 0 { return False }
+    int process_handle = memory.read_ptr(process, 0)
+    int thread_handle = memory.read_ptr(process, 8)
+    if process_handle != 0 { __q_sys_CloseHandle(process_handle) }
+    if thread_handle != 0 { __q_sys_CloseHandle(thread_handle) }
+    memory.write_i32(process, 24, 0)
+    memory.free(process)
+    return True
+}

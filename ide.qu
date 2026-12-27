@@ -1,0 +1,70 @@
+# Qunorene IDE - completion popup state and key routing fix10i.
+# Run from the Qunorene 0.24.13+ source directory or compile with the native compiler.
+import gui
+import wdthread
+import os
+import sys
+import file
+import ini
+import ide_completion
+
+class QIDEState {
+    static int window = 0
+    static int path_edit = 0
+    static int editor = 0
+    static int output = 0
+    static int completion = 0
+    static int completion_count = 0
+    static int completion_selected = 0
+    static int completion_visible = 0
+    static int suppress_return_char = 0
+    static int suppress_space_char = 0
+    static int suppress_tab_char = 0
+    static int editor_proc = 0
+    static int debug_key_count = 0
+    static int debug_char_count = 0
+    static int editor_width = 0
+    static int window_client_height = 0
+    static str completion_module = ""
+    static str current_path = ""
+}
+
+
+func qide_bool_text(bool value) -> str {
+    if value { return "1" }
+    return "0"
+}
+
+func qide_num_text(int value) -> str {
+    if value == 0 { return "0" }
+    bool negative = False
+    int number = value
+    if number < 0 { negative = True number = 0 - number }
+    str result = ""
+    int digit = 0
+    int quotient = 0
+    while number > 0 {
+        digit = number % 10
+        if digit == 0 { result = "0" + result }
+        elif digit == 1 { result = "1" + result }
+        elif digit == 2 { result = "2" + result }
+        elif digit == 3 { result = "3" + result }
+        elif digit == 4 { result = "4" + result }
+        elif digit == 5 { result = "5" + result }
+        elif digit == 6 { result = "6" + result }
+        elif digit == 7 { result = "7" + result }
+        elif digit == 8 { result = "8" + result }
+        else { result = "9" + result }
+        quotient = 0
+        while number >= 10 {
+            number = number - 10
+            quotient = quotient + 1
+        }
+        number = quotient
+    }
+    if negative { result = "-" + result }
+    return result
+}
+
+func qide_tab_log(str message) -> void {
+    int log_handle = file.open("qide_tab_d缑

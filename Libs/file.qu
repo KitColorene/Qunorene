@@ -1,0 +1,299 @@
+# Qunorene file I/O standard library.
+# File handles and byte-buffer handles are opaque signed 64-bit integers.
+# Text files use UTF-8. Binary data is read through owned byte-buffer handles.
+# @defaults open = "r"
+# @defaults read = -1
+# @defaults read_bytes = -1
+import memory
+import wdmem
+
+wdimport "kernel32.dll"{
+    func __q_file_CreateFileW(str path, int access, int share, ptr security, int creation, int flags, handle template) as CreateFileW -> handle
+    func __q_file_ReadFile(handle file, ptr buffer, int count, ptr transferred, ptr overlapped) as ReadFile -> bool
+    func __q_file_WriteFile(handle file, cstr buffer, int count, ptr transferred, ptr overlapped) as WriteFile -> bool
+    func __q_file_WriteFileBytes(handle file, ptr buffer, int count, ptr transferred, ptr overlapped) as WriteFile -> bool
+    func __q_file_CloseHandle(handle object) as CloseHandle -> bool
+    func __q_file_SetFilePointerEx(handle file, int distance, ptr new_position, int method) as SetFilePointerEx -> bool
+    func __q_file_GetFileSizeEx(handle file, ptr size) as GetFileSizeEx -> bool
+    func __q_file_FlushFileBuffers(handle file) as FlushFileBuffers -> bool
+    func __q_file_SetEndOfFile(handle file) as SetEndOfFile -> bool
+    func __q_file_GetLastError() as GetLastError -> int
+    func __q_file_lstrlenA(cstr value) as lstrlenA -> int
+    func __q_file_MultiByteToWideChar(int code_page, int flags, ptr input, int input_count, ptr output, int output_count) as MultiByteToWideChar -> int
+    func __q_file_WideCharToMultiByte(int code_page, int flags, ptr input, int input_count, ptr output, int output_count, ptr default_char, ptr used_default) as WideCharToMultiByte -> int
+    func __q_file_lstrcmpA(cstr left, cstr right) as lstrcmpA -> int
+}
+func __file_buffer_new(int capacity) -> int {
+    int object = memory.alloc(24)
+    if object == 0 { return 0 }
+    int data = 0
+    if capacity > 0 {
+        data = memory.alloc(capacity)
+        if data == 0 {
+            memory.free(object)
+            return 0
+        }
+    }
+    memory.write_ptr(object, 0, data)
+    memory.write_i64(object, 8, 0)
+    memory.write_i64(object, 16, capacity)
+    return object
+}
+
+func open(str path, str mode) -> int {
+    int access = 0x80000000
+    int creation = 3
+    bool append_mode = False
+    bool plus_mode = False
+    if __q_file_lstrcmpA(mode, "r") == 0 or __q_file_lstrcmpA(mode, "rb") == 0 {
+        access = 0x80000000
+        creation = 3
+    } elif __q_file_lstrcmpA(mode, "r+") == 0 or __q_file_lstrcmpA(mode, "r+b") == 0 or __q_file_lstrcmpA(mode, "rb+") == 0 {
+        access = 0xC0000000
+        creation = 3
+        plus_mode = True
+    } elif __q_file_lstrcmpA(mode, "w") == 0 or __q_file_lstrcmpA(mode, "wb") == 0 {
+        access = 0x40000000
+        creation = 2
+    } elif __q_file_lstrcmpA(mode, "w+") == 0 or __q_file_lstrcmpA(mode, "w+b") == 0 or __q_file_lstrcmpA(mode, "wb+") == 0 {
+        access = 0xC0000000
+        creation = 2
+        plus_mode = True
+    } elif __q_file_lstrcmpA(mode, "a") == 0 or __q_file_lstrcmpA(mode, "ab") == 0 {
+        access = 4
+        creation = 4
+        append_mode = True
+    } elif __q_file_lstrcmpA(mode, "a+") == 0 or __q_file_lstrcmpA(mode, "a+b") == 0 or __q_file_lstrcmpA(mode, "ab+") == 0 {
+        access = 0x80000004
+        creation = 4
+        append_mode = True
+        plus_mode = True
+    } else {
+        return 0
+    }
+    if plus_mode and append_mode { access = 0x80000004 }
+    int result = __q_file_CreateFileW(path, access, 7, 0, creation, 0x80, 0)
+    if result == -1 { return 0 }
+    if append_mode {
+        if seek(result, 0, 2) < 0 {
+            __q_file_CloseHandle(result)
+            return 0
+        }
+    }
+    return result
+}
+
+func close(int handle) -> bool {
+    if handle == 0 or handle == -1 { return False }
+    return __q_file_CloseHandle(handle)
+}
+
+func flush(int handle) -> bool {
+    if handle == 0 or handle == -1 { return False }
+    return __q_file_FlushFileBuffers(handle)
+}
+
+# Returns the current 64-bit file position, or -1 on failure.
+func tell(int handle) -> int {
+    if handle == 0 or handle == -1 { return -1 }
+    int output = memory.alloc(8)
+    if output == 0 { return -1 }
+    bool ok = __q_file_SetFilePointerEx(handle, 0, output, 1)
+    int position = -1
+    if ok { position = memory.read_i64(output, 0) }
+    memory.free(output)
+    return position
+}
+
+# origin: 0 = beginning, 1 = current position, 2 = end.
+# Returns the new 64-bit position, or -1 on failure.
+func seek(int handle, int offset, int origin) -> int {
+    if handle == 0 or handle == -1 or origin < 0 or origin > 2 { return -1 }
+    int output = memory.alloc(8)
+    if output == 0 { return -1 }
+    bool ok = __q_file_SetFilePointerEx(handle, offset, output, origin)
+    int position = -1
+    if ok { position = memory.read_i64(output, 0) }
+    memory.free(output)
+    return position
+}
+
+func size(int handle) -> int {
+    if handle == 0 or handle == -1 { return -1 }
+    int output = memory.alloc(8)
+    if output == 0 { return -1 }
+    bool ok = __q_file_GetFileSizeEx(handle, output)
+    int result = -1
+    if ok { result = memory.read_i64(output, 0) }
+    memory.free(output)
+    return result
+}
+
+func eof(int handle) -> bool {
+    int position = tell(handle)
+    int length = size(handle)
+    if position < 0 or length < 0 { return True }
+    return position >= length
+}
+
+# Read up to count bytes. count=-1 reads from the current position to EOF.
+# Returns an owned buffer handle; inspect with buffer_size()/buffer_data(),
+# and release with buffer_free(). A zero result indicates failure.
+func read_bytes(int handle, int count) -> int {
+    if handle == 0 or handle == -1 or count < -1 { return 0 }
+    if count == -1 {
+        int length = size(handle)
+        int position = tell(handle)
+        if length < 0 or position < 0 or position > length { return 0 }
+        count = length - position
+    }
+    if count < 0 or count > 1073741824 { return 0 }
+    int object = __file_buffer_new(count)
+    if object == 0 { return 0 }
+    int data = memory.read_ptr(object, 0)
+    int transferred = memory.alloc(8)
+    if transferred == 0 {
+        buffer_free(object)
+        return 0
+    }
+    int total = 0
+    bool keep_reading = True
+    while total < count and keep_reading {
+        int chunk = count - total
+        if chunk > 1048576 { chunk = 1048576 }
+        memory.write_i64(transferred, 0, 0)
+        bool ok = __q_file_ReadFile(handle, data + total, chunk, transferred, 0)
+        if not ok {
+            keep_reading = False
+        } else {
+            int got = memory.read_i64(transferred, 0)
+            if got <= 0 { keep_reading = False }
+            else { total = total + got }
+        }
+    }
+    memory.free(transferred)
+    if not keep_reading and total == 0 {
+        buffer_free(object)
+        return 0
+    }
+    memory.write_i64(object, 8, total)
+    return object
+}
+
+func buffer_size(int buffer) -> int {
+    if buffer == 0 { return -1 }
+    return memory.read_i64(buffer, 8)
+}
+
+# Returns the raw data pointer. It remains valid until buffer_free().
+func buffer_data(int buffer) -> int {
+    if buffer == 0 { return 0 }
+    return memory.read_ptr(buffer, 0)
+}
+
+func buffer_free(int buffer) -> bool {
+    if buffer == 0 { return False }
+    int data = memory.read_ptr(buffer, 0)
+    if data != 0 { memory.free(data) }
+    memory.free(buffer)
+    return True
+}
+
+# Decode a byte buffer as UTF-8. Invalid UTF-8 returns an empty string.
+func buffer_text(int buffer) -> str {
+    if buffer == 0 { return "" }
+    int data = memory.read_ptr(buffer, 0)
+    int length = memory.read_i64(buffer, 8)
+    if length <= 0 { return "" }
+    int wide_count = __q_file_MultiByteToWideChar(65001, 8, data, length, 0, 0)
+    if wide_count <= 0 { return "" }
+    int wide = memory.alloc((wide_count + 1) * 2)
+    int utf8 = memory.alloc(length * 4 + 1)
+    int slot = memory.alloc(8)
+    if wide == 0 or utf8 == 0 or slot == 0 {
+        if wide != 0 { memory.free(wide) }
+        if utf8 != 0 { memory.free(utf8) }
+        if slot != 0 { memory.free(slot) }
+        return ""
+    }
+    int converted = __q_file_MultiByteToWideChar(65001, 8, data, length, wide, wide_count)
+    int written = 0
+    if converted > 0 {
+        written = __q_file_WideCharToMultiByte(65001, 0, wide, converted, utf8, length * 4, 0, 0)
+    }
+    str result = ""
+    if written > 0 {
+        memory.write_ptr(slot, 0, utf8)
+        # Copy into an owned Q string before releasing the temporary UTF-8 buffer.
+        # wdmem.read_cstr() alone is only a view over the supplied memory.
+        result = "" + wdmem.read_cstr(slot)
+    }
+    memory.free(slot)
+    memory.free(utf8)
+    memory.free(wide)
+    return result
+}
+
+# Text read convenience: reads UTF-8 and returns a Q string.
+func read(int handle, int count) -> str {
+    int buffer = read_bytes(handle, count)
+    if buffer == 0 { return "" }
+    str result = buffer_text(buffer)
+    buffer_free(buffer)
+    return result
+}
+
+# Write UTF-8 text. Returns the number of bytes written, or -1 on failure.
+func write(int handle, str value) -> int {
+    if handle == 0 or handle == -1 { return -1 }
+    int count = __q_file_lstrlenA(value)
+    if count == 0 { return 0 }
+    int transferred = memory.alloc(8)
+    if transferred == 0 { return -1 }
+    memory.write_i64(transferred, 0, 0)
+    bool ok = __q_file_WriteFile(handle, value, count, transferred, 0)
+    int result = -1
+    if ok { result = memory.read_i64(transferred, 0) }
+    memory.free(transferred)
+    return result
+}
+
+# Write count bytes from a raw pointer. Returns bytes written, or -1.
+func write_bytes(int handle, int data, int count) -> int {
+    if handle == 0 or handle == -1 or data == 0 or count < 0 { return -1 }
+    if count == 0 { return 0 }
+    int transferred = memory.alloc(8)
+    if transferred == 0 { return -1 }
+    int total = 0
+    bool keep_writing = True
+    while total < count and keep_writing {
+        int chunk = count - total
+        if chunk > 1048576 { chunk = 1048576 }
+        memory.write_i64(transferred, 0, 0)
+        bool ok = __q_file_WriteFileBytes(handle, data + total, chunk, transferred, 0)
+        if not ok {
+            keep_writing = False
+        } else {
+            int sent = memory.read_i64(transferred, 0)
+            if sent <= 0 { keep_writing = False }
+            else { total = total + sent }
+        }
+    }
+    memory.free(transferred)
+    if total == 0 and not keep_writing { return -1 }
+    return total
+}
+
+func write_buffer(int handle, int buffer) -> int {
+    if buffer == 0 { return -1 }
+    return write_bytes(handle, buffer_data(buffer), buffer_size(buffer))
+}
+
+func truncate(int handle) -> bool {
+    if handle == 0 or handle == -1 { return False }
+    return __q_file_SetEndOfFile(handle)
+}
+
+func last_error() -> int {
+    return __q_file_GetLastError()
+}

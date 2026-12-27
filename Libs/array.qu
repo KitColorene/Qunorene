@@ -1,0 +1,153 @@
+# Qunorene dynamic array primitives (0.23.5).
+# This first native container stores signed 64-bit integer elements.
+# Layout at handle:
+#   +0: data pointer (8 bytes)
+#   +8: logical length (int64)
+#  +16: capacity (int64)
+# The handle and data are VirtualAlloc allocations and must be released with free().
+import wdmem
+wdimport "kernel32.dll"{
+    func __array_VirtualAlloc(ptr address, int size, int allocation_type, int protection) as VirtualAlloc -> ptr
+    func __array_VirtualFree(ptr address, int size, int free_type) as VirtualFree -> bool
+    func __array_RtlMoveMemory(ptr destination, ptr source, int length) as RtlMoveMemory -> void
+}
+
+func __array_alloc(int size) -> int {
+    return __array_VirtualAlloc(0, size, 0x3000, 4)
+}
+
+func __array_free(int address) -> bool {
+    return __array_VirtualFree(address, 0, 0x8000)
+}
+
+func __array_read64(int address, int offset) -> int {
+    return wdmem.read_i64(address + offset)
+}
+
+func __array_write64(int address, int offset, int value) -> int {
+    return wdmem.write_i64(address + offset, value)
+}
+
+func __array_readptr(int address, int offset) -> int {
+    return wdmem.read_ptr(address + offset)
+}
+
+func __array_writeptr(int address, int offset, int value) -> int {
+    return wdmem.write_ptr(address + offset, value)
+}
+
+func __array_copy(int destination, int source, int size) -> void {
+    __array_RtlMoveMemory(destination, source, size)
+}
+
+func new(int initial_capacity) -> int {
+    if initial_capacity < 0 or initial_capacity > 134217727 {
+        return 0
+    }
+    if initial_capacity < 4 {
+        initial_capacity = 4
+    }
+    int handle = __array_alloc(24)
+    if handle == 0 {
+        return 0
+    }
+    int data = __array_alloc(initial_capacity * 8)
+    if data == 0 {
+        __array_free(handle)
+        return 0
+    }
+    __array_writeptr(handle, 0, data)
+    __array_write64(handle, 8, 0)
+    __array_write64(handle, 16, initial_capacity)
+    return handle
+}
+
+func length(int handle) -> int {
+    if handle == 0 {
+        return -1
+    }
+    return __array_read64(handle, 8)
+}
+
+func capacity(int handle) -> int {
+    if handle == 0 {
+        return -1
+    }
+    return __array_read64(handle, 16)
+}
+
+func valid_index(int handle, int index) -> bool {
+    if handle == 0 or index < 0 {
+        return False
+    }
+    return index < __array_read64(handle, 8)
+}
+
+func append(int handle, int value) -> bool {
+    if handle == 0 {
+        return False
+    }
+    int count = __array_read64(handle, 8)
+    int capacity = __array_read64(handle, 16)
+    int data = __array_readptr(handle, 0)
+    if count < 0 or capacity <= 0 or data == 0 {
+        return False
+    }
+    if count >= capacity {
+        if capacity > 134217727 {
+            return False
+        }
+        int next_capacity = capacity * 2
+        int next_data = __array_alloc(next_capacity * 8)
+        if next_data == 0 {
+            return False
+        }
+        __array_copy(next_data, data, count * 8)
+        __array_free(data)
+        __array_writeptr(handle, 0, next_data)
+        __array_write64(handle, 16, next_capacity)
+        data = next_data
+    }
+    __array_write64(data, count * 8, value)
+    __array_write64(handle, 8, count + 1)
+    return True
+}
+
+func get(int handle, int index) -> int {
+    if handle == 0 {
+        return 0
+    }
+    int count = __array_read64(handle, 8)
+    if index < 0 or index >= count {
+        return 0
+    }
+    int data = __array_readptr(handle, 0)
+    return __array_read64(data, index * 8)
+}
+
+func set(int handle, int index, int value) -> bool {
+    if handle == 0 {
+        return False
+    }
+    int count = __array_read64(handle, 8)
+    if index < 0 or index >= count {
+        return False
+    }
+    int data = __array_readptr(handle, 0)
+    __array_write64(data, index * 8, value)
+    return True
+}
+
+func free(int handle) -> bool {
+    if handle == 0 {
+        return False
+    }
+    int data = __array_readptr(handle, 0)
+    if data != 0 {
+        __array_free(data)
+    }
+    __array_writeptr(handle, 0, 0)
+    __array_write64(handle, 8, 0)
+    __array_write64(handle, 16, 0)
+    return __array_free(handle)
+}

@@ -1,0 +1,60 @@
+# Windows INI profile API wrapper. Values are UTF-8 Q strings.
+# @defaults get = ""
+import memory
+import wdmem
+
+wdimport "kernel32.dll"{
+    func __q_ini_GetPrivateProfileStringW(str section, str key, str default_value, ptr output, int output_chars, str filename) as GetPrivateProfileStringW -> int
+    func __q_ini_WritePrivateProfileStringW(str section, str key, str value, str filename) as WritePrivateProfileStringW -> bool
+    func __q_ini_GetPrivateProfileIntW(str section, str key, int default_value, str filename) as GetPrivateProfileIntW -> int
+    func __q_ini_WideCharToMultiByte(int code_page, int flags, ptr wide, int wide_count, ptr output, int output_count, ptr default_char, ptr used_default) as WideCharToMultiByte -> int
+}
+
+func get(str filename, str section, str key, str default_value) -> str {
+    int wide = memory.alloc(65536)
+    if wide == 0 { return default_value }
+    int count = __q_ini_GetPrivateProfileStringW(section, key, default_value, wide, 32768, filename)
+    if count < 0 {
+        memory.free(wide)
+        return default_value
+    }
+    if count == 0 {
+        memory.free(wide)
+        return ""
+    }
+    int bytes = __q_ini_WideCharToMultiByte(65001, 0, wide, -1, 0, 0, 0, 0)
+    if bytes <= 0 {
+        memory.free(wide)
+        return default_value
+    }
+    int utf8 = memory.alloc(bytes)
+    int slot = memory.alloc(8)
+    if utf8 == 0 or slot == 0 {
+        if utf8 != 0 { memory.free(utf8) }
+        if slot != 0 { memory.free(slot) }
+        memory.free(wide)
+        return default_value
+    }
+    __q_ini_WideCharToMultiByte(65001, 0, wide, -1, utf8, bytes, 0, 0)
+    memory.write_ptr(slot, 0, utf8)
+    str result = wdmem.read_cstr(slot)
+    memory.free(slot)
+    memory.free(wide)
+    return result
+}
+
+func get_int(str filename, str section, str key, int default_value) -> int {
+    return __q_ini_GetPrivateProfileIntW(section, key, default_value, filename)
+}
+
+func set(str filename, str section, str key, str value) -> bool {
+    return __q_ini_WritePrivateProfileStringW(section, key, value, filename)
+}
+
+func delete_key(str filename, str section, str key) -> bool {
+    return __q_ini_WritePrivateProfileStringW(section, key, 0, filename)
+}
+
+func delete_section(str filename, str section) -> bool {
+    return __q_ini_WritePrivateProfileStringW(section, 0, 0, filename)
+}

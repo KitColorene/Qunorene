@@ -1,0 +1,25 @@
+# Native memory primitives. Access is direct and naturally aligned; these operations are not atomic.
+import wdmem
+
+func alloc(int size) -> int {
+    if size <= 0 { return 0 }
+    return __q_VirtualAlloc(0, size, 0x3000, 4)
+}
+
+wdimport "kernel32.dll"{
+    func __q_VirtualAlloc(ptr address, int size, int allocation_type, int protection) as VirtualAlloc -> ptr
+    func __q_VirtualFree(ptr address, int size, int free_type) as VirtualFree -> bool
+    func __q_RtlMoveMemory(ptr destination, ptr source, int length) as RtlMoveMemory -> void
+}
+
+func free(int address) -> bool {
+    if address == 0 { return False }
+    return __q_VirtualFree(address, 0, 0x8000)
+}
+func read_i32(int address, int offset) -> int { return wdmem.read_i32(address + offset) }
+func write_i32(int address, int offset, int value) -> int { return wdmem.write_i32(address + offset, value) }
+func read_i64(int address, int offset) -> int { return wdmem.read_i64(address + offset) }
+func write_i64(int address, int offset, int value) -> int { return wdmem.write_i64(address + offset, value) }
+func read_ptr(int address, int offset) -> int { return wdmem.read_ptr(address + offset) }
+func write_ptr(int address, int offset, int value) -> int { return wdmem.write_ptr(address + offset, value) }
+func copy(int destination, int source, int length) -> void { __q_RtlMoveMemory(destination, source, length) }

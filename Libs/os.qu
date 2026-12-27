@@ -1,0 +1,263 @@
+# @defaults getenv = ""
+# Windows filesystem subset implemented entirely through generic wdimport.
+# The interpreter's non-Windows host adapter exposes a broader portable API.
+import memory
+import strarray
+import wdmem
+wdimport "shlwapi.dll"{
+    func __q_PathFileExistsW(str path) as PathFileExistsW -> bool
+    func __q_PathIsDirectoryW(str path) as PathIsDirectoryW -> bool
+}
+wdimport "msvcrt.dll"{
+    func __q_wgetcwd(ptr buffer, int size) as _wgetcwd -> wstr_alloc
+    func __q_wgetenv(str name) as _wgetenv -> wstr
+    func __q_wfullpath(ptr buffer, str path, int size) as _wfullpath -> wstr_alloc
+    func __q_wsystem(str command) as _wsystem -> int
+}
+wdimport "shlwapi.dll"{
+    func __q_PathFindFileNameW(str path) as PathFindFileNameW -> wstr
+    # PathRemoveFileSpecW mutates its writable UTF-16 input buffer and returns it.
+    func __q_PathRemoveFileSpecW(str path) as PathRemoveFileSpecW -> wstr
+}
+wdimport "shell32.dll"{
+    func __q_SHCreateDirectoryExW(ptr hwnd, str path, ptr security) as SHCreateDirectoryExW -> int
+}
+wdimport "kernel32.dll"{
+    func __q_CreateFileW(str path, int desired_access, int share_mode, ptr security, int creation, int flags, handle template) as CreateFileW -> handle
+    func __q_GetFileSize(handle file, ptr high_size) as GetFileSize -> int
+    func __q_CloseHandle(handle object) as CloseHandle -> bool
+    func __q_lstrlenA(cstr text) as lstrlenA -> int
+    func __q_CreateDirectoryW(str path, ptr security) as CreateDirectoryW -> bool
+    func __q_DeleteFileW(str path) as DeleteFileW -> bool
+    func __q_RemoveDirectoryW(str path) as RemoveDirectoryW -> bool
+    func __q_SetCurrentDirectoryW(str path) as SetCurrentDirectoryW -> bool
+    func __q_SetEnvironmentVariableW(str name, str value) as SetEnvironmentVariableW -> bool
+    func __q_MoveFileW(str source, str destination) as MoveFileW -> bool
+}
+
+func exists(str path) -> bool {
+    return __q_PathFileExistsW(path)
+}
+
+func isdir(str path) -> bool {
+    return __q_PathIsDirectoryW(path)
+}
+
+func isfile(str path) -> bool {
+    return exists(path) and not isdir(path)
+}
+
+func mkdir(str path) -> bool {
+    return __q_CreateDirectoryW(path, 0)
+}
+
+func remove(str path) -> bool {
+    return __q_DeleteFileW(path)
+}
+
+func rmdir(str path) -> bool {
+    return __q_RemoveDirectoryW(path)
+}
+
+func rename(str source, str destination) -> bool {
+    return __q_MoveFileW(source, destination)
+}
+
+func getcwd() -> str {
+    return __q_wgetcwd(0, 0)
+}
+
+func getenv(str name, str default_value) -> str {
+    str value = __q_wgetenv(name)
+    if __q_lstrlenA(value) == 0 {
+        return default_value
+    }
+    return value
+}
+
+func abspath(str path) -> str {
+    return __q_wfullpath(0, path, 0)
+}
+
+func basename(str path) -> str {
+    return __q_PathFindFileNameW(path)
+}
+
+func makedirs(str path) -> bool {
+    int result = __q_SHCreateDirectoryExW(0, path, 0)
+    return result == 0 or result == 183
+}
+
+func system(str command) -> int {
+    return __q_wsystem(command)
+}
+
+func chdir(str path) -> bool {
+    return __q_SetCurrentDirectoryW(path)
+}
+
+func putenv(str name, str value) -> bool {
+    return __q_SetEnvironmentVariableW(name, value)
+}
+
+# Returns the low 32-bit logical file size. Files >= 4 GiB require a future
+# managed 64-bit output-buffer API and are not yet fully supported here.
+func getsize(str path) -> int {
+    int file = __q_CreateFileW(path, 0, 7, 0, 3, 0x80, 0)
+    if file == -1 {
+        return -1
+    }
+    int size = __q_GetFileSize(file, 0)
+    __q_CloseHandle(file)
+    return size
+}
+
+# The generic native FFI creates a writable UTF-16 temporary for runtime str args.
+func dirname(str path) -> str {
+    return __q_PathRemoveFileSpecW(path)
+}
+
+# Returns an opaque strarray handle. Release it with strarray.free_owned().
+# The native implementation enumerates Win32 directory entries and converts
+# each UTF-16 filename into an independently allocated UTF-8 string.
+wdimport "kernel32.dll"{
+    func __q_FindFirstFileW(str pattern, ptr find_data) as FindFirstFileW -> handle
+    func __q_FindNextFileW(handle search, ptr find_data) as FindNextFileW -> bool
+    func __q_FindClose(handle search) as FindClose -> bool
+    func __q_WideCharToMultiByte(int code_page, int flags, ptr wide_text, int wide_count, ptr output, int output_size, ptr default_char, ptr used_default) as WideCharToMultiByte -> int
+}
+
+func __q_os_wide_to_utf8(int wide_text) -> int {
+    int output = memory.alloc(131072)
+    if output == 0 { return 0 }
+    int written = __q_WideCharToMultiByte(65001, 0, wide_text, -1, output, 131072, 0, 0)
+    if written <= 0 {
+        memory.free(output)
+        return 0
+    }
+    return output
+}
+
+func listdir(str path) -> int {
+    int values = strarray.new(8)
+    if values == 0 { return 0 }
+    int find_data = memory.alloc(592)
+    if find_data == 0 {
+        strarray.free_owned(values)
+        return 0
+    }
+    str pattern = path + "\\*"
+    int search = __q_FindFirstFileW(pattern, find_data)
+    if search == -1 {
+        memory.free(find_data)
+        strarray.free_owned(values)
+        return 0
+    }
+    bool keep_going = True
+    bool failed = False
+    while keep_going {
+        int wide_name = find_data + 44
+        int first_chars = memory.read_i32(wide_name, 0)
+        if first_chars != 0x2E and first_chars != 0x2E002E {
+            int name = __q_os_wide_to_utf8(wide_name)
+            if name == 0 or not strarray.append_ptr(values, name) {
+                if name != 0 { memory.free(name) }
+                failed = True
+                keep_going = False
+            }
+        }
+        if keep_going { keep_going = __q_FindNextFileW(search, find_data) }
+    }
+    __q_FindClose(search)
+    memory.free(find_data)
+    if failed {
+        strarray.free_owned(values)
+        return 0
+    }
+    return values
+}
+
+# Path helpers used by applications and IDEs.
+wdimport "shlwapi.dll"{
+    func __q_PathCombineW(ptr output, str directory, str name) as PathCombineW -> ptr
+    func __q_PathIsRelativeW(str path) as PathIsRelativeW -> bool
+    func __q_PathRemoveFileSpecBuffer(ptr path) as PathRemoveFileSpecW -> bool
+}
+wdimport "kernel32.dll"{
+    func __q_GetModuleFileNameW(ptr module, ptr filename, int size) as GetModuleFileNameW -> int
+}
+
+# Joins two path components using Windows path rules. Returns an empty string on failure.
+func join(str directory, str name) -> str {
+    if __q_lstrlenA(directory) == 0 { return name }
+    if __q_lstrlenA(name) == 0 { return directory }
+    int output = memory.alloc(131072)
+    if output == 0 { return "" }
+    int result = __q_PathCombineW(output, directory, name)
+    if result == 0 {
+        memory.free(output)
+        return ""
+    }
+    int utf8 = __q_os_wide_to_utf8(output)
+    memory.free(output)
+    if utf8 == 0 { return "" }
+    int slot = memory.alloc(8)
+    if slot == 0 {
+        memory.free(utf8)
+        return ""
+    }
+    memory.write_ptr(slot, 0, utf8)
+    str value = wdmem.read_cstr(slot)
+    memory.free(slot)
+    return value
+}
+
+func isabs(str path) -> bool {
+    return not __q_PathIsRelativeW(path)
+}
+
+# Full path of the running Qunorene executable (not the source file).
+func executable_path() -> str {
+    int wide = memory.alloc(131072)
+    if wide == 0 { return "" }
+    int length = __q_GetModuleFileNameW(0, wide, 65536)
+    if length <= 0 or length >= 65535 {
+        memory.free(wide)
+        return ""
+    }
+    int utf8 = __q_os_wide_to_utf8(wide)
+    memory.free(wide)
+    if utf8 == 0 { return "" }
+    int slot = memory.alloc(8)
+    if slot == 0 {
+        memory.free(utf8)
+        return ""
+    }
+    memory.write_ptr(slot, 0, utf8)
+    str value = wdmem.read_cstr(slot)
+    memory.free(slot)
+    return value
+}
+
+func executable_dir() -> str {
+    int wide = memory.alloc(131072)
+    if wide == 0 { return "" }
+    int length = __q_GetModuleFileNameW(0, wide, 65536)
+    if length <= 0 or length >= 65535 {
+        memory.free(wide)
+        return ""
+    }
+    __q_PathRemoveFileSpecBuffer(wide)
+    int utf8 = __q_os_wide_to_utf8(wide)
+    memory.free(wide)
+    if utf8 == 0 { return "" }
+    int slot = memory.alloc(8)
+    if slot == 0 {
+        memory.free(utf8)
+        return ""
+    }
+    memory.write_ptr(slot, 0, utf8)
+    str value = wdmem.read_cstr(slot)
+    memory.free(slot)
+    return value
+}

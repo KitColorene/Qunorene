@@ -1,0 +1,732 @@
+# Qunorene unified audio standard library (Windows 10 x64+).
+# Media Foundation decodes MP3/WAV/WMA/AAC; WASAPI renders to the default endpoint.
+# Playback supports a worker thread, pause/resume, stop, looping and stream volume.
+# FLAC remains an optional ShellExecute association helper, not an in-process decoder.
+# @defaults play = False, False
+# @defaults play_resource = False, False
+# @defaults play_mp3 = False, False
+# @defaults play_wav = False, False
+# @defaults beep = 800, 200
+# Unified Media Foundation + WASAPI implementation.
+# Windows 10 x64 target; this is the standard audio backend.
+import com
+import memory
+import resource
+import wdmem
+import wdcom
+import wdthread
+
+wdimport "mfplat.dll" {
+    func __mf_MFStartup(int version, int flags) as MFStartup -> hresult
+    func __mf_MFShutdown() as MFShutdown -> hresult
+    func __mf_MFCreateMediaType(ptr media_type_out) as MFCreateMediaType -> hresult
+}
+wdimport "mfreadwrite.dll" {
+    func __mf_MFCreateSourceReaderFromURL(str url, ptr attributes, ptr reader_out) as MFCreateSourceReaderFromURL -> hresult
+    func __mf_MFCreateSourceReaderFromByteStream(ptr byte_stream, ptr attributes, ptr reader_out) as MFCreateSourceReaderFromByteStream -> hresult
+}
+wdimport "mfplat.dll" {
+    func __mf_MFCreateMFByteStreamOnStream(ptr stream, ptr byte_stream_out) as MFCreateMFByteStreamOnStream -> hresult
+}
+wdimport "shlwapi.dll" {
+    func __audio_SHCreateMemStream(ptr initial_data, int initial_size) as SHCreateMemStream -> ptr
+}
+wdimport "kernel32.dll" {
+    func __audio_Sleep(int milliseconds) as Sleep -> void
+    func __audio_RtlMoveMemory(ptr destination, ptr source, int length) as RtlMoveMemory -> void
+    func __audio_CreateThread(ptr attributes, int stack_size, ptr start_address, ptr parameter, int flags, ptr thread_id) as CreateThread -> handle
+    func __audio_WaitForSingleObject(handle object, int milliseconds) as WaitForSingleObject -> int
+    func __audio_CloseHandle(handle object) as CloseHandle -> bool
+}
+func __audio_set_guid(int object, str key_text, str value_text) -> int {
+    int key = com.guid_from_string(key_text)
+    int value = com.guid_from_string(value_text)
+    if key == 0 or value == 0 {
+        if key != 0 { com.free_guid(key) }
+        if value != 0 { com.free_guid(value) }
+        return -1
+    }
+    int hr = wdcom.call_hresult2(object, 24, key, value)
+    com.free_guid(key)
+    com.free_guid(value)
+    return hr
+}
+
+func __audio_set_u32(int object, str key_text, int value) -> int {
+    int key = com.guid_from_string(key_text)
+    if key == 0 { return -1 }
+    int hr = wdcom.call_hresult2(object, 21, key, value)
+    com.free_guid(key)
+    return hr
+}
+
+# Plays one file synchronously. Media Foundation performs container/codec
+# decoding; WASAPI shared-mode output uses the current default render endpoint
+# mix format. play_status() returns 0 or a failing HRESULT/internal code.
+class __QMOD_audio___AudioRuntime {
+    static int current = 0
+}
+
+# Qunorene `/` is floating-point in the interpreter. Keep these low-level
+# format calculations integral without relying on implicit float assignment.
+func __audio_integer_divide(int numerator, int denominator) -> int {
+    if denominator <= 0 { return 0 }
+    int quotient = 0
+    while numerator >= denominator {
+        numerator = numerator - denominator
+        quotient = quotient + 1
+    }
+    return quotient
+}
+
+func __audio_volume_bits(int percent) -> int {
+    if percent <= 0 { return 0 }
+    if percent >= 100 { return 1065353216 }
+    int scaled = percent
+    int shifts = 0
+    while scaled < 100 { scaled = scaled * 2 shifts = shifts + 1 }
+    int exponent = 127 - shifts
+    int mantissa = __audio_integer_divide((scaled - 100) * 8388608 + 50, 100)
+    return exponent * 8388608 + mantissa
+}
+
+func __audio_worker(int state) -> int {
+    str path = wdmem.read_cstr(state + 48)
+    int resource_id = wdmem.read_i64(state + 120)
+    int result = __audio_play_file(path, state, resource_id)
+    if state != 0 {
+        if wdmem.read_i64(state) != 0 { wdmem.write_i64(state + 24, 4) }
+        elif result == 0 { wdmem.write_i64(state + 24, 3) }
+        else { wdmem.write_i64(state + 24, result) }
+    }
+    return result
+}
+
+# Build a Windows-owned in-memory IStream over the mapped PE resource, wrap it
+# as IMFByteStream, and create a Source Reader. No path or temporary file is used.
+# The caller owns all three returned COM references and releases them after the
+# Source Reader has finished using the stream.
+func __audio_create_resource_reader(int resource_id, int reader_out, int stream_out, int byte_stream_out) -> int {
+    int data = resource.data(resource_id)
+    int length = resource.size(resource_id)
+    if data == 0 or length <= 0 or length > 2147483647 { return -2147024882 }
+
+    int stream = __audio_SHCreateMemStream(data, length)
+    if stream == 0 { return -2147024882 }
+    wdmem.write_i64(stream_out, stream)
+
+    int byte_stream_result = memory.alloc(8)
+    if byte_stream_result == 0 {
+        com.release(stream)
+        wdmem.write_i64(stream_out, 0)
+        return -2147024882
+    }
+    int hr = __mf_MFCreateMFByteStreamOnStream(stream, byte_stream_result)
+    int byte_stream = wdmem.read_ptr(byte_stream_result)
+    memory.free(byte_stream_result)
+    if com.failed(hr) or byte_stream == 0 {
+        if byte_stream != 0 { com.release(byte_stream) }
+        com.release(stream)
+        wdmem.write_i64(stream_out, 0)
+        if com.failed(hr) { return hr }
+        return -2147467259
+    }
+    wdmem.write_i64(byte_stream_out, byte_stream)
+
+    hr = __mf_MFCreateSourceReaderFromByteStream(byte_stream, 0, reader_out)
+    if com.failed(hr) or wdmem.read_ptr(reader_out) == 0 {
+        int reader = wdmem.read_ptr(reader_out)
+        if reader != 0 { com.release(reader) wdmem.write_i64(reader_out, 0) }
+        com.release(byte_stream)
+        com.release(stream)
+        wdmem.write_i64(byte_stream_out, 0)
+        wdmem.write_i64(stream_out, 0)
+        if com.failed(hr) { return hr }
+        return -2147467259
+    }
+    return hr
+}
+
+func __audio_play_file(str path, int state, int resource_id) -> int {
+    int init_hr = com.initialize_mta()
+    if com.failed(init_hr) { print("Audio failed at: COM MTA initialization") print(init_hr) return init_hr }
+
+    int mf_hr = __mf_MFStartup(0x00020070, 0)
+    if com.failed(mf_hr) {
+        print("Audio failed at: MFStartup")
+        print(mf_hr)
+        com.uninitialize()
+        return mf_hr
+    }
+
+    int clsid_enum = com.guid_from_string("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+    int iid_enum = com.guid_from_string("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+    int iid_audio_client = com.guid_from_string("{1CB9AD4C-DBFA-4c32-B178-C2F568A703B2}")
+    int iid_render_client = com.guid_from_string("{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}")
+    int iid_stream_volume = com.guid_from_string("{93014887-242D-4068-8A15-CF5E93B90FE3}")
+
+    int output = memory.alloc(8)
+    int endpoint_out = memory.alloc(8)
+    int client_out = memory.alloc(8)
+    int render_out = memory.alloc(8)
+    int stream_volume_out = memory.alloc(8)
+    int volume_data = 0
+    int format_out = memory.alloc(8)
+    int buffer_size_out = memory.alloc(8)
+    int padding_out = memory.alloc(8)
+    int reader_out = memory.alloc(8)
+    int resource_stream_out = memory.alloc(8)
+    int resource_byte_stream_out = memory.alloc(8)
+    int media_type_out = memory.alloc(8)
+    int actual_stream_out = memory.alloc(8)
+    int flags_out = memory.alloc(8)
+    int timestamp_out = memory.alloc(8)
+    int sample_out = memory.alloc(8)
+    int buffer_out = memory.alloc(8)
+    int data_out = memory.alloc(8)
+    int max_length_out = memory.alloc(8)
+    int current_length_out = memory.alloc(8)
+
+    int enumerator = 0
+    int endpoint = 0
+    int audio_client = 0
+    int render_client = 0
+    int stream_volume = 0
+    int mix_format = 0
+    int reader = 0
+    int resource_stream = 0
+    int resource_byte_stream = 0
+    int media_type = 0
+    int sample = 0
+    int media_buffer = 0
+    bool ok = True
+    bool eos = False
+    int block_align = 0
+    int channel_count = 0
+    int buffer_frames = 0
+    int wait_count = 0
+    int error_code = 0
+    bool cancelled = False
+    bool client_paused = False
+
+    # Reused by the ReadSample loop. Keep declarations outside the loop because
+    # interpreter locals live for the whole function invocation, not one iteration.
+    int pause_hr = 0
+    int resume_hr = 0
+    int hr_read_sample = 0
+    int stream_flags = 0
+    int sample_hr = 0
+    int lock_hr = 0
+    int pcm_data = 0
+    int pcm_bytes = 0
+    int frames = 0
+    int padding = 0
+    int pad_hr = 0
+    int volume_percent = 100
+    int volume_bits = 0
+    int volume_channel = 0
+    int volume_hr = 0
+    int render_hr = 0
+    int render_data = 0
+    int release_hr = 0
+    int loop_hr = 0
+    int loop_select_hr = 0
+    int loop_type_hr = 0
+
+    if state != 0 { wdmem.write_i64(state + 24, 1) }
+    if clsid_enum == 0 or iid_enum == 0 or iid_audio_client == 0 or iid_render_client == 0 or iid_stream_volume == 0 { ok = False error_code = -1003 }
+    if output == 0 or endpoint_out == 0 or client_out == 0 or render_out == 0 or stream_volume_out == 0 or format_out == 0 { ok = False error_code = -1002 }
+    if buffer_size_out == 0 or padding_out == 0 or reader_out == 0 or resource_stream_out == 0 or resource_byte_stream_out == 0 or media_type_out == 0 { ok = False error_code = -1002 }
+    if actual_stream_out == 0 or flags_out == 0 or timestamp_out == 0 or sample_out == 0 { ok = False error_code = -1002 }
+    if buffer_out == 0 or data_out == 0 or max_length_out == 0 or current_length_out == 0 { ok = False error_code = -1002 }
+
+    if ok {
+        int hr_create_enum = com.create_instance(clsid_enum, iid_enum, com.clsctx_all(), output)
+        if com.failed(hr_create_enum) { print("Audio failed at: CoCreateInstance(IMMDeviceEnumerator)") print(hr_create_enum) ok = False error_code = hr_create_enum }
+        if ok { enumerator = wdmem.read_ptr(output)
+            if enumerator == 0 { print("Audio failed at: null IMMDeviceEnumerator") ok = False }
+        }
+    }
+
+    # IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender, eMultimedia, &device), slot 4.
+    if ok {
+        int hr_get_endpoint = wdcom.call_hresult3(enumerator, 4, 0, 1, endpoint_out)
+        if com.failed(hr_get_endpoint) { print("Audio failed at: IMMDeviceEnumerator::GetDefaultAudioEndpoint") print(hr_get_endpoint) ok = False error_code = hr_get_endpoint }
+        if ok { endpoint = wdmem.read_ptr(endpoint_out)
+            if endpoint == 0 { print("Audio failed at: null IMMDevice") ok = False }
+        }
+    }
+
+    # IMMDevice::Activate(IAudioClient), slot 3.
+    if ok {
+        int hr_activate_client = wdcom.call_hresult4(endpoint, 3, iid_audio_client, com.clsctx_all(), 0, client_out)
+        if com.failed(hr_activate_client) { print("Audio failed at: IMMDevice::Activate(IAudioClient)") print(hr_activate_client) ok = False error_code = hr_activate_client }
+        if ok { audio_client = wdmem.read_ptr(client_out)
+            if audio_client == 0 { print("Audio failed at: null IAudioClient") ok = False }
+        }
+    }
+
+    # IAudioClient::GetMixFormat, slot 8. WAVEFORMATEX is task-allocated.
+    if ok {
+        int hr_get_mix_format = wdcom.call_hresult1(audio_client, 8, format_out)
+        if com.failed(hr_get_mix_format) { print("Audio failed at: IAudioClient::GetMixFormat") print(hr_get_mix_format) ok = False error_code = hr_get_mix_format }
+        if ok { mix_format = wdmem.read_ptr(format_out)
+            if mix_format == 0 { print("Audio failed at: null mix format") ok = False }
+        }
+    }
+
+    # Read WAVEFORMATEX fields without requiring 16-bit memory primitives.
+    # offset 0: wFormatTag + nChannels; offset 12: nBlockAlign + wBitsPerSample.
+    if ok {
+        int tag_channels = wdmem.read_i32(mix_format + 0)
+        int align_bits = wdmem.read_i32(mix_format + 12)
+        int format_tag = tag_channels % 65536
+        int channels = __audio_integer_divide(tag_channels, 65536)
+        int sample_rate = wdmem.read_i32(mix_format + 4)
+        int avg_bytes = wdmem.read_i32(mix_format + 8)
+        block_align = align_bits % 65536
+        int bits = __audio_integer_divide(align_bits, 65536)
+        int subtype_data1 = format_tag
+        int channel_mask = 0
+        if format_tag == 65534 {
+            channel_mask = wdmem.read_i32(mix_format + 20)
+            subtype_data1 = wdmem.read_i32(mix_format + 24)
+        }
+        if subtype_data1 != 1 and subtype_data1 != 3 { print("Audio failed at: endpoint mix format subtype") ok = False error_code = -1004 }
+        if channels <= 0 or sample_rate <= 0 or block_align <= 0 or bits <= 0 { print("Audio failed at: endpoint WAVEFORMATEX validation") ok = False error_code = -1005 }
+        channel_count = channels
+        if ok {
+            volume_data = memory.alloc(channel_count * 4)
+            if volume_data == 0 { print("Audio failed at: stream volume buffer allocation") ok = False error_code = -1002 }
+        }
+        if ok {
+            int hr_create_type = __mf_MFCreateMediaType(media_type_out)
+            if com.failed(hr_create_type) { print("Audio failed at: MFCreateMediaType") print(hr_create_type) ok = False error_code = hr_create_type }
+            if ok { media_type = wdmem.read_ptr(media_type_out)
+                if media_type == 0 { print("Audio failed at: null IMFMediaType") ok = False }
+            }
+        }
+        if ok {
+            int hr_major_type = __audio_set_guid(media_type, "{48EBA18E-F8C9-4687-BF11-0A74C9F96A8F}", "{73647561-0000-0010-8000-00AA00389B71}")
+            if com.failed(hr_major_type) { print("Audio failed at: IMFMediaType::SetGUID(MF_MT_MAJOR_TYPE)") print(hr_major_type) ok = False error_code = hr_major_type }
+        }
+        if ok {
+            str subtype = "{00000001-0000-0010-8000-00AA00389B71}"
+            if subtype_data1 == 3 { subtype = "{00000003-0000-0010-8000-00AA00389B71}" }
+            int hr_subtype = __audio_set_guid(media_type, "{F7E34C9A-42E8-4714-B74B-CB29D72C35E5}", subtype)
+            if com.failed(hr_subtype) { print("Audio failed at: IMFMediaType::SetGUID(MF_MT_SUBTYPE)") print(hr_subtype) ok = False error_code = hr_subtype }
+        }
+        if ok {
+            int hr_attr_channels = __audio_set_u32(media_type, "{37E48BF5-645E-4C5B-89DE-ADA9E29B696A}", channels)
+            if com.failed(hr_attr_channels) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_AUDIO_NUM_CHANNELS)") print(hr_attr_channels) ok = False error_code = hr_attr_channels }
+        }
+        if ok {
+            int hr_attr_rate = __audio_set_u32(media_type, "{5FAEEAE7-0290-4C31-9E8A-C534F68D9DBA}", sample_rate)
+            if com.failed(hr_attr_rate) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND)") print(hr_attr_rate) ok = False error_code = hr_attr_rate }
+        }
+        if ok {
+            int hr_attr_align = __audio_set_u32(media_type, "{322DE230-9EEB-43BD-AB7A-FF412251541D}", block_align)
+            if com.failed(hr_attr_align) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT)") print(hr_attr_align) ok = False error_code = hr_attr_align }
+        }
+        if ok {
+            int hr_attr_avg = __audio_set_u32(media_type, "{1AAB75C8-CFEF-451C-AB95-AC034B8E1731}", avg_bytes)
+            if com.failed(hr_attr_avg) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND)") print(hr_attr_avg) ok = False error_code = hr_attr_avg }
+        }
+        if ok {
+            int hr_attr_bits = __audio_set_u32(media_type, "{F2DEB57F-40FA-4764-AA33-ED4F2D1FF669}", bits)
+            if com.failed(hr_attr_bits) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE)") print(hr_attr_bits) ok = False error_code = hr_attr_bits }
+        }
+        if ok {
+            int hr_attr_independent = __audio_set_u32(media_type, "{C9173739-5E56-461C-B713-46FB995CB95F}", 1)
+            if com.failed(hr_attr_independent) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT)") print(hr_attr_independent) ok = False error_code = hr_attr_independent }
+        } # MF_MT_ALL_SAMPLES_INDEPENDENT
+        if ok and channel_mask > 0 {
+            int hr_attr_channel_mask = __audio_set_u32(media_type, "{55FB5765-644A-4CAF-8479-938983BB1588}", channel_mask)
+            if com.failed(hr_attr_channel_mask) { print("Audio failed at: IMFMediaType::SetUINT32(MF_MT_AUDIO_CHANNEL_MASK)") print(hr_attr_channel_mask) ok = False error_code = hr_attr_channel_mask }
+        }
+    }
+
+    # IAudioClient::Initialize(shared mode), slot 3; 1 second engine buffer.
+    if ok {
+        int hr_initialize_client = wdcom.call_hresult6(audio_client, 3, 0, 0, 10000000, 0, mix_format, 0)
+        if com.failed(hr_initialize_client) { print("Audio failed at: IAudioClient::Initialize") print(hr_initialize_client) ok = False error_code = hr_initialize_client }
+    }
+    if ok {
+        int hr_get_buffer_size = wdcom.call_hresult1(audio_client, 4, buffer_size_out)
+        if com.failed(hr_get_buffer_size) { print("Audio failed at: IAudioClient::GetBufferSize") print(hr_get_buffer_size) ok = False error_code = hr_get_buffer_size }
+        if ok { buffer_frames = wdmem.read_i64(buffer_size_out) }
+        if buffer_frames <= 0 { ok = False }
+    }
+    if ok {
+        int hr_get_render_service = wdcom.call_hresult2(audio_client, 14, iid_render_client, render_out)
+        if com.failed(hr_get_render_service) { print("Audio failed at: IAudioClient::GetService(IAudioRenderClient)") print(hr_get_render_service) ok = False error_code = hr_get_render_service }
+        if ok { render_client = wdmem.read_ptr(render_out)
+            if render_client == 0 { print("Audio failed at: null IAudioRenderClient") ok = False }
+        }
+    }
+
+    # IAudioClient::GetService(IAudioStreamVolume), slot 14. The stream volume
+    # service is controlled by the worker thread to avoid cross-thread COM use.
+    if ok {
+        int hr_get_stream_volume = wdcom.call_hresult2(audio_client, 14, iid_stream_volume, stream_volume_out)
+        if com.failed(hr_get_stream_volume) { print("Audio failed at: IAudioClient::GetService(IAudioStreamVolume)") print(hr_get_stream_volume) ok = False error_code = hr_get_stream_volume }
+        if ok { stream_volume = wdmem.read_ptr(stream_volume_out)
+            if stream_volume == 0 { print("Audio failed at: null IAudioStreamVolume") ok = False error_code = -1011 }
+        }
+    }
+
+    # IAudioClient::GetService(IAudioRenderClient), slot 14.
+    # Create Source Reader and request PCM/float at the endpoint's exact mix format.
+    # MF_SOURCE_READER_FIRST_AUDIO_STREAM is 0xFFFFFFFD (-3).
+    if ok {
+        int hr_create_reader = 0
+        if resource_id >= 0 {
+            hr_create_reader = __audio_create_resource_reader(resource_id, reader_out, resource_stream_out, resource_byte_stream_out)
+            resource_stream = wdmem.read_ptr(resource_stream_out)
+            resource_byte_stream = wdmem.read_ptr(resource_byte_stream_out)
+            if com.failed(hr_create_reader) { print("Audio failed at: in-memory resource Source Reader") print(hr_create_reader) ok = False error_code = hr_create_reader }
+        } else {
+            hr_create_reader = __mf_MFCreateSourceReaderFromURL(path, 0, reader_out)
+            if com.failed(hr_create_reader) { print("Audio failed at: MFCreateSourceReaderFromURL") print(hr_create_reader) ok = False error_code = hr_create_reader }
+        }
+        if ok { reader = wdmem.read_ptr(reader_out)
+            if reader == 0 { print("Audio failed at: null IMFSourceReader") ok = False }
+        }
+    }
+    if ok {
+        int hr_select_audio = wdcom.call_hresult2(reader, 4, -3, 1)
+        if com.failed(hr_select_audio) { print("Audio failed at: IMFSourceReader::SetStreamSelection") print(hr_select_audio) ok = False error_code = hr_select_audio }
+    }
+    if ok {
+        int hr_set_reader_type = wdcom.call_hresult3(reader, 7, -3, 0, media_type)
+        if com.failed(hr_set_reader_type) { print("Audio failed at: IMFSourceReader::SetCurrentMediaType") print(hr_set_reader_type) ok = False error_code = hr_set_reader_type }
+    }
+    if ok {
+        int hr_start_client = wdcom.call_hresult0(audio_client, 10)
+        if com.failed(hr_start_client) { print("Audio failed at: IAudioClient::Start") print(hr_start_client) ok = False error_code = hr_start_client }
+    }
+
+    # IMFSourceReader::ReadSample, slot 9; IMFSample::ConvertToContiguousBuffer, slot 41.
+    # IMFSample inherits 30 IMFAttributes methods, so its own methods start at slot 33.
+    # IAudioRenderClient::GetBuffer/ReleaseBuffer are slots 3/4.
+    # The worker reads/decode/renders one source sample at a time. The sample is
+    # held until its bytes have been copied to the WASAPI render buffer.
+    while ok and not eos {
+        if state != 0 {
+            if wdmem.read_i64(state) != 0 { cancelled = True eos = True }
+            if not eos and wdmem.read_i64(state + 8) != 0 {
+                if not client_paused {
+                    pause_hr = wdcom.call_hresult0(audio_client, 11)
+                    if com.failed(pause_hr) { ok = False error_code = pause_hr }
+                    client_paused = True
+                }
+                while ok and wdmem.read_i64(state + 8) != 0 and wdmem.read_i64(state) == 0 { __audio_Sleep(10) }
+                if wdmem.read_i64(state) != 0 { cancelled = True eos = True }
+                if ok and not eos {
+                    resume_hr = wdcom.call_hresult0(audio_client, 10)
+                    if com.failed(resume_hr) { ok = False error_code = resume_hr }
+                    client_paused = False
+                }
+            }
+        }
+        if ok and not eos { wdmem.write_i64(sample_out, 0)
+        wdmem.write_i64(flags_out, 0)
+        hr_read_sample = wdcom.call_hresult6(reader, 9, -3, 0, actual_stream_out, flags_out, timestamp_out, sample_out)
+        if com.failed(hr_read_sample) { print("Audio failed at: IMFSourceReader::ReadSample") print(hr_read_sample) ok = False error_code = hr_read_sample }
+        if ok {
+            stream_flags = wdmem.read_i64(flags_out)
+            sample = wdmem.read_ptr(sample_out)
+            if sample != 0 {
+                wdmem.write_i64(buffer_out, 0)
+                sample_hr = wdcom.call_hresult1(sample, 41, buffer_out)
+                if com.failed(sample_hr) { print("Audio failed at: IMFSample::ConvertToContiguousBuffer") print(sample_hr) ok = False error_code = sample_hr }
+                if ok {
+                    media_buffer = wdmem.read_ptr(buffer_out)
+                    if media_buffer == 0 { print("Audio failed at: null IMFMediaBuffer") ok = False }
+                }
+                if ok {
+                    lock_hr = wdcom.call_hresult3(media_buffer, 3, data_out, max_length_out, current_length_out)
+                    if com.failed(lock_hr) { print("Audio failed at: IMFMediaBuffer::Lock") print(lock_hr) ok = False error_code = lock_hr }
+                }
+                if ok {
+                    pcm_data = wdmem.read_ptr(data_out)
+                    pcm_bytes = wdmem.read_i64(current_length_out)
+                    frames = __audio_integer_divide(pcm_bytes, block_align)
+                    if pcm_data == 0 or frames <= 0 or pcm_bytes % block_align != 0 or frames > buffer_frames { print("Audio failed at: decoded sample validation") ok = False error_code = -1006 }
+                    if ok {
+                        padding = -1
+                        wait_count = 0
+                        while ok and padding < 0 {
+                            wait_count = wait_count + 1
+                            if wait_count > 5000 { print("Audio failed at: WASAPI render-buffer wait timeout") ok = False error_code = -1007 }
+                            if ok {
+                                pad_hr = wdcom.call_hresult1(audio_client, 6, padding_out)
+                                if com.failed(pad_hr) { print("Audio failed at: IAudioClient::GetCurrentPadding") print(pad_hr) ok = False error_code = pad_hr }
+                                if ok {
+                                    padding = wdmem.read_i64(padding_out)
+                                    if padding > buffer_frames { print("Audio failed at: WASAPI padding validation") ok = False error_code = -1008 }
+                                    if ok and buffer_frames - padding < frames {
+                                        padding = -1
+                                        __audio_Sleep(2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if ok and stream_volume != 0 {
+                        volume_percent = 100
+                        if state != 0 { volume_percent = wdmem.read_i64(state + 32) }
+                        volume_bits = __audio_volume_bits(volume_percent)
+                        volume_channel = 0
+                        while volume_channel < channel_count {
+                            wdmem.write_i32(volume_data + volume_channel * 4, volume_bits)
+                            volume_channel = volume_channel + 1
+                        }
+                        volume_hr = wdcom.call_hresult2(stream_volume, 6, channel_count, volume_data)
+                        if com.failed(volume_hr) { print("Audio failed at: IAudioStreamVolume::SetAllVolumes") print(volume_hr) ok = False error_code = volume_hr }
+                    }
+                    if ok {
+                        wdmem.write_i64(data_out, 0)
+                        render_hr = wdcom.call_hresult2(render_client, 3, frames, data_out)
+                        if com.failed(render_hr) { print("Audio failed at: IAudioRenderClient::GetBuffer") print(render_hr) ok = False error_code = render_hr }
+                        if ok {
+                            render_data = wdmem.read_ptr(data_out)
+                            if render_data == 0 { print("Audio failed at: null WASAPI render buffer") ok = False }
+                            if ok { __audio_RtlMoveMemory(render_data, pcm_data, pcm_bytes) }
+                            release_hr = wdcom.call_hresult2(render_client, 4, frames, 0)
+                            if com.failed(release_hr) { print("Audio failed at: IAudioRenderClient::ReleaseBuffer") print(release_hr) ok = False error_code = release_hr }
+                        }
+                    }
+                    wdcom.call_hresult0(media_buffer, 4)
+                }
+                if media_buffer != 0 { com.release(media_buffer) media_buffer = 0 }
+                com.release(sample)
+                sample = 0
+            }
+            if stream_flags % 4 >= 2 {
+                if state != 0 and wdmem.read_i64(state + 16) != 0 and wdmem.read_i64(state) == 0 {
+                    if reader != 0 { com.release(reader) reader = 0 }
+                    if resource_byte_stream != 0 { com.release(resource_byte_stream) resource_byte_stream = 0 }
+                    if resource_stream != 0 { com.release(resource_stream) resource_stream = 0 }
+                    wdmem.write_i64(reader_out, 0)
+                    wdmem.write_i64(resource_stream_out, 0)
+                    wdmem.write_i64(resource_byte_stream_out, 0)
+                    if resource_id >= 0 {
+                        loop_hr = __audio_create_resource_reader(resource_id, reader_out, resource_stream_out, resource_byte_stream_out)
+                        resource_stream = wdmem.read_ptr(resource_stream_out)
+                        resource_byte_stream = wdmem.read_ptr(resource_byte_stream_out)
+                    } else {
+                        loop_hr = __mf_MFCreateSourceReaderFromURL(path, 0, reader_out)
+                    }
+                    if com.failed(loop_hr) { ok = False error_code = loop_hr }
+                    if ok { reader = wdmem.read_ptr(reader_out) }
+                    if ok and reader != 0 {
+                        loop_select_hr = wdcom.call_hresult2(reader, 4, -3, 1)
+                        if com.failed(loop_select_hr) { ok = False error_code = loop_select_hr }
+                    }
+                    if ok and reader != 0 {
+                        loop_type_hr = wdcom.call_hresult3(reader, 7, -3, 0, media_type)
+                        if com.failed(loop_type_hr) { ok = False error_code = loop_type_hr }
+                    }
+                    if ok { eos = False }
+                } else { eos = True }
+            }
+        }
+        }
+    }
+
+    if audio_client != 0 { wdcom.call_hresult0(audio_client, 11) }
+    if media_buffer != 0 { com.release(media_buffer) }
+    if sample != 0 { com.release(sample) }
+    if reader != 0 { com.release(reader) }
+    if resource_byte_stream != 0 { com.release(resource_byte_stream) }
+    if resource_stream != 0 { com.release(resource_stream) }
+    if media_type != 0 { com.release(media_type) }
+    if render_client != 0 { com.release(render_client) }
+    if stream_volume != 0 { com.release(stream_volume) }
+    if audio_client != 0 { com.release(audio_client) }
+    if endpoint != 0 { com.release(endpoint) }
+    if enumerator != 0 { com.release(enumerator) }
+    if mix_format != 0 { com.task_mem_free(mix_format) }
+
+    if clsid_enum != 0 { com.free_guid(clsid_enum) }
+    if iid_enum != 0 { com.free_guid(iid_enum) }
+    if iid_audio_client != 0 { com.free_guid(iid_audio_client) }
+    if iid_render_client != 0 { com.free_guid(iid_render_client) }
+    if iid_stream_volume != 0 { com.free_guid(iid_stream_volume) }
+
+    if output != 0 { memory.free(output) }
+    if endpoint_out != 0 { memory.free(endpoint_out) }
+    if client_out != 0 { memory.free(client_out) }
+    if render_out != 0 { memory.free(render_out) }
+    if stream_volume_out != 0 { memory.free(stream_volume_out) }
+    if volume_data != 0 { memory.free(volume_data) }
+    if format_out != 0 { memory.free(format_out) }
+    if buffer_size_out != 0 { memory.free(buffer_size_out) }
+    if padding_out != 0 { memory.free(padding_out) }
+    if reader_out != 0 { memory.free(reader_out) }
+    if resource_stream_out != 0 { memory.free(resource_stream_out) }
+    if resource_byte_stream_out != 0 { memory.free(resource_byte_stream_out) }
+    if media_type_out != 0 { memory.free(media_type_out) }
+    if actual_stream_out != 0 { memory.free(actual_stream_out) }
+    if flags_out != 0 { memory.free(flags_out) }
+    if timestamp_out != 0 { memory.free(timestamp_out) }
+    if sample_out != 0 { memory.free(sample_out) }
+    if buffer_out != 0 { memory.free(buffer_out) }
+    if data_out != 0 { memory.free(data_out) }
+    if max_length_out != 0 { memory.free(max_length_out) }
+    if current_length_out != 0 { memory.free(current_length_out) }
+
+    __mf_MFShutdown()
+    com.uninitialize()
+    if cancelled { return -1010 }
+    if ok and eos { return 0 }
+    if error_code != 0 { return error_code }
+    return -1099
+}
+
+
+wdimport "kernel32.dll" {
+    func __audio_Beep(int frequency, int duration) as Beep -> bool
+}
+wdimport "shell32.dll" {
+    func __audio_ShellExecuteW(ptr hwnd, str operation, str file, ptr parameters, ptr directory, int show) as ShellExecuteW -> handle
+}
+
+# Synchronous entry point retained for compatibility.
+func play_status(str path) -> int {
+    return __audio_play_file(path, 0, -1)
+}
+
+func __audio_release_state() -> bool {
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 { return True }
+    wdmem.write_i64(state, 1)
+    wdmem.write_i64(state + 8, 0)
+    int worker = wdmem.read_i64(state + 40)
+    if worker != 0 {
+        __audio_WaitForSingleObject(worker, -1)
+        __audio_CloseHandle(worker)
+    }
+    memory.free(state)
+    __QMOD_audio___AudioRuntime.current = 0
+    return True
+}
+
+# Shared async launcher. A nonzero resource_id selects the in-memory resource
+# stream path; path playback remains URL-based and backward compatible.
+func __audio_start(str path, bool loop, int resource_id) -> bool {
+    __audio_release_state()
+    int state = memory.alloc(128)
+    if state == 0 { return False }
+    wdmem.write_i64(state, 0)
+    wdmem.write_i64(state + 8, 0)
+    wdmem.write_i64(state + 16, 0)
+    wdmem.write_i64(state + 24, 1)
+    wdmem.write_i64(state + 32, 100)
+    wdmem.write_i64(state + 40, 0)
+    wdmem.write_cstr(state + 48, path)
+    wdmem.write_i64(state + 120, resource_id)
+    if loop { wdmem.write_i64(state + 16, 1) }
+    int worker = __audio_CreateThread(0, 0, wdthread.address("__audio_worker"), state, 0, 0)
+    if worker == 0 {
+        memory.free(state)
+        return False
+    }
+    wdmem.write_i64(state + 40, worker)
+    __QMOD_audio___AudioRuntime.current = state
+    return True
+}
+
+# async_play=True starts a dedicated Win32 worker. loop is handled by
+# recreating the MF Source Reader at end-of-stream.
+func play(str path, bool async_play, bool loop) -> bool {
+    if not async_play {
+        if loop { return False }
+        return play_status(path) == 0
+    }
+    return __audio_start(path, loop, -1)
+}
+
+# Native compiler dispatch target for the unified audio.play(resource_symbol)
+# syntax.  The interpreter instead resolves the same symbol to its RC filename
+# and calls the ordinary play(str path) implementation above.
+# SHCreateMemStream owns an in-memory copy; no temporary file is created.
+func play_resource(int resource_id, bool async_play, bool loop) -> bool {
+    int actual_id = resource.id(resource_id)
+    if resource.size(actual_id) <= 0 { return False }
+    if not async_play {
+        if loop { return False }
+        return __audio_play_file("", 0, actual_id) == 0
+    }
+    return __audio_start("", loop, actual_id)
+}
+
+func play_wav(str path, bool async_play, bool loop) -> bool {
+    return play(path, async_play, loop)
+}
+
+func play_mp3(str path, bool async_play, bool loop) -> bool {
+    return play(path, async_play, loop)
+}
+
+func play_state() -> int {
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 { return 0 }
+    return wdmem.read_i64(state + 24)
+}
+
+func pause() -> bool {
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 or wdmem.read_i64(state + 24) != 1 { return False }
+    wdmem.write_i64(state + 8, 1)
+    wdmem.write_i64(state + 24, 2)
+    return True
+}
+
+func resume() -> bool {
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 or wdmem.read_i64(state + 24) != 2 { return False }
+    wdmem.write_i64(state + 8, 0)
+    wdmem.write_i64(state + 24, 1)
+    return True
+}
+
+func stop() -> bool {
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 { return True }
+    wdmem.write_i64(state, 1)
+    wdmem.write_i64(state + 8, 0)
+    return __audio_release_state()
+}
+
+func stop_mp3() -> bool { return stop() }
+
+func set_volume(int percent) -> bool {
+    if percent < 0 or percent > 100 { return False }
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 { return False }
+    int status = wdmem.read_i64(state + 24)
+    if status != 1 and status != 2 { return False }
+    wdmem.write_i64(state + 32, percent)
+    return True
+}
+
+func get_volume() -> int {
+    int state = __QMOD_audio___AudioRuntime.current
+    if state == 0 { return 100 }
+    return wdmem.read_i64(state + 32)
+}
+
+func beep(int frequency, int duration) -> bool {
+    return __audio_Beep(frequency, duration)
+}
+
+func open_flac(str path) -> bool {
+    int result = __audio_ShellExecuteW(0, "open", path, 0, 0, 1)
+    return result > 32
+}
+
+func play_flac(str path) -> bool {
+    return open_flac(path)
+}

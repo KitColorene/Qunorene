@@ -1,0 +1,78 @@
+# Qunorene math standard library (executable Q source).
+# This module is interpreted from .qu source; it does not depend on Python math.
+
+func pi() -> float {
+    return 3.141592653589793
+}
+
+func abs_int(int value) -> int {
+    if value < 0 {
+        return -value
+    }
+    return value
+}
+
+func abs_float(float value) -> float {
+    if value < 0 {
+        return -value
+    }
+    return value
+}
+
+func clamp(int value, int minimum, int maximum) -> int {
+    if minimum > maximum {
+        return value
+    }
+    if value < minimum {
+        return minimum
+    }
+    if value > maximum {
+        return maximum
+    }
+    return value
+}
+
+func factorial(int value) -> int {
+    if value < 0 {
+        return -1
+    }
+    int result = 1
+    int current = 2
+    while current <= value {
+        result = result * current
+        current += 1
+    }
+    return result
+}
+
+func gcd(int left, int right) -> int {
+    if left < 0 {
+        left = -left
+    }
+    if right < 0 {
+        right = -right
+    }
+    int remainder = 0
+    while right != 0 {
+        remainder = left % right
+        left = right
+        right = remainder
+    }
+    return left
+}
+
+func sqrt(float value) -> float {
+    if value < 0 {
+        return -1.0
+    }
+    if value == 0 {
+        return 0.0
+    }
+    float guess = value
+    int iteration = 0
+    while iteration < 32 {
+        guess = (guess + value / guess) / 2.0
+        iteration += 1
+    }
+    return guess
+}
