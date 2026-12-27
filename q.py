@@ -1,4 +1,4 @@
-"""Qunorene 0.25.0 interpreter. Parser/AST are shared with Compile.py."""
+"""Qunorene 0.25.12 interpreter. Parser/AST are shared with Compile.py."""
 from __future__ import annotations
 
 import importlib
@@ -11,7 +11,7 @@ from contextvars import ContextVar
 
 import Compile
 
-VERSION = "0.25.0"
+VERSION = "0.25.12"
 _CURRENT_CALL_NODE = ContextVar("q_current_call_node", default=None)
 
 class QError(Exception):
@@ -28,6 +28,12 @@ class QExit(Exception):
     def __init__(self, code=0):
         self.code = int(code) if isinstance(code, (int, bool)) else 0
 
+class QBreak(Exception):
+    pass
+
+class QContinue(Exception):
+    pass
+
 
 class QResource:
     """Interpreter-side resource reference: path-like for file APIs, ID-like for resource APIs."""
@@ -42,6 +48,41 @@ class QResource:
 
     def __repr__(self):
         return f"<resource {self.resource_id}: {self.path}>"
+
+
+class QTypedList(list):
+    """List with an explicit Qunorene element-type contract."""
+    def __init__(self, values=(), allowed_types=()):
+        self.allowed_types = tuple(allowed_types)
+        super().__init__()
+        self.extend(values)
+
+    def _check(self, value):
+        actual = ("bool" if type(value) is bool else "int" if type(value) is int else
+                  "float" if type(value) is float else "str" if type(value) is str else None)
+        compatible = actual in self.allowed_types
+        if actual in ("int", "float") and any(t in ("int", "float") for t in self.allowed_types):
+            compatible = True
+        if not compatible:
+            expected = ", ".join(self.allowed_types)
+            raise TypeError(f"列表只允许元素类型：{expected}；实际收到 {actual or type(value).__name__}")
+        return value
+
+    def append(self, value):
+        super().append(self._check(value))
+
+    def extend(self, values):
+        checked = [self._check(v) for v in values]
+        super().extend(checked)
+
+    def insert(self, index, value):
+        super().insert(index, self._check(value))
+
+    def __setitem__(self, index, value):
+        if isinstance(index, slice):
+            super().__setitem__(index, [self._check(v) for v in value])
+        else:
+            super().__setitem__(index, self._check(value))
 
 class QClass:
     """A Q class with inheritance, static storage, and virtual method lookup."""
@@ -777,9 +818,9 @@ def _bind_wdimport(block, runtime, node):
         runtime.globals[fname] = invoke
 
 class QRuntime:
-    BUILTINS = {"print", "input", "type", "float", "int", "str", "bool", "len", "abs", "round", "min", "max"}
+    BUILTINS = {"print", "input", "type", "float", "int", "str", "bool", "list", "len", "abs", "round", "min", "max"}
     SAFE_MODULES = {"random", "time", "json", "statistics"}
-    TYPE_MAP = {"str": str, "int": int, "float": float, "bool": bool}
+    TYPE_MAP = {"str": str, "int": int, "float": float, "bool": bool, "list": list}
 
     def __init__(self, base_dir=None, module_cache=None):
         self.globals: dict[str, Any] = {}
@@ -851,6 +892,8 @@ class QRuntime:
     def is_instance_of(self, value, expected):
         if isinstance(expected, QClass):
             return isinstance(value, QInstance) and object.__getattribute__(value, "_q_class").is_subclass_of(expected)
+        if expected is list:
+            return isinstance(value, list)
         return type(value) is expected
 
     def coerce_type(self, name, value, expected, node):
@@ -889,6 +932,19 @@ class QRuntime:
         if kind == "literal":
             self._validate_numeric(value, node)
             return value
+        if kind == "list":
+            return [self.eval_expr(item, scope) for item in (node.children or [])]
+        if kind == "index":
+            target = self.eval_expr(node.children[0], scope)
+            index = self.eval_expr(node.children[1], scope)
+            if not isinstance(target, (list, tuple, str)):
+                self.error(node, "索引操作要求 list、tuple 或 str")
+            if type(index) is not int:
+                self.error(node, "列表索引必须是 int")
+            try:
+                return target[index]
+            except IndexError:
+                self.error(node, f"列表索引越界：{index}")
         if kind == "name":
             if value == "super" and "self" in scope.values and "__q_owner__" in scope.values:
                 return QSuper(self, scope.values["self"], scope.values["__q_owner__"])
@@ -896,8 +952,10 @@ class QRuntime:
         if kind == "unary":
             x = self.eval_expr(node.children[0], scope)
             try:
-                if value == "-": return self._validate_numeric(-x, node)
-                if value == "+": return self._validate_numeric(+x, node)
+                if value in ("-", "+") and type(x) in (int, float):
+                    return self._validate_numeric(-x if value == "-" else +x, node)
+                if value in ("-", "+"):
+                    self.error(node, f"一元运算 {value} 只支持 int/float，不支持 {type(x).__name__}")
                 if value in ("!", "not"): return not x
             except Exception as exc:
                 self.error(node, f"一元运算 {value} 失败：{exc}")
@@ -905,13 +963,95 @@ class QRuntime:
         if kind == "binary":
             a = self.eval_expr(node.children[0], scope)
             if value == "and":
-                return a if not a else self.eval_expr(node.children[1], scope)
+                if type(a) is not bool:
+                    self.error(node, f"逻辑运算 and 要求 bool，左侧实际为 {type(a).__name__}")
+                if not a:
+                    return False
+                b = self.eval_expr(node.children[1], scope)
+                if type(b) is not bool:
+                    self.error(node, f"逻辑运算 and 要求 bool，右侧实际为 {type(b).__name__}")
+                return b
             if value == "or":
-                return a if a else self.eval_expr(node.children[1], scope)
+                if type(a) is not bool:
+                    self.error(node, f"逻辑运算 or 要求 bool，左侧实际为 {type(a).__name__}")
+                if a:
+                    return True
+                b = self.eval_expr(node.children[1], scope)
+                if type(b) is not bool:
+                    self.error(node, f"逻辑运算 or 要求 bool，右侧实际为 {type(b).__name__}")
+                return b
             b = self.eval_expr(node.children[1], scope)
+            if value == "**" and type(a) is int and type(b) is int:
+                def constant_int_expr(expr):
+                    if expr.kind == "literal" and type(expr.value) is int: return expr.value
+                    if expr.kind == "unary" and expr.value in ("+", "-"):
+                        inner = constant_int_expr(expr.children[0])
+                        if inner is not None: return inner if expr.value == "+" else -inner
+                    if expr.kind == "binary" and expr.value in ("+", "-", "*", "/", "//", "%", "**"):
+                        left = constant_int_expr(expr.children[0]); right = constant_int_expr(expr.children[1])
+                        if left is None or right is None: return None
+                        try:
+                            if expr.value == "+": return left + right
+                            if expr.value == "-": return left - right
+                            if expr.value == "*": return left * right
+                            if expr.value == "/":
+                                if right == 0: return None
+                                q = abs(left) // abs(right)
+                                return -q if (left < 0) != (right < 0) else q
+                            if expr.value == "//": return left // right
+                            if expr.value == "%": return left % right
+                            if expr.value == "**" and right >= 0: return left ** right
+                        except Exception:
+                            return None
+                    return None
+                known_exponent = constant_int_expr(node.children[1])
+                if known_exponent is None or known_exponent < 0:
+                    # Keep the statically inferred result type consistent with
+                    # the native compiler when the exponent is not a known
+                    # non-negative integer constant.
+                    a, b = float(a), float(b)
+            if value in ("+", "-", "*", "/", "//", "%", "**"):
+                if type(a) not in (int, float) or type(b) not in (int, float):
+                    if value == "+" and type(a) is type(b) is str:
+                        pass
+                    else:
+                        self.error(node, f"运算符 {value} 只支持同类型数值或 str + str")
+                elif type(a) is not type(b):
+                    # Numeric promotion: mixed int/float arithmetic is evaluated as float.
+                    if {type(a), type(b)} == {int, float}:
+                        a, b = float(a), float(b)
+                    else:
+                        self.error(node, f"运算符 {value} 不支持 {type(a).__name__}/{type(b).__name__}")
+            if value in ("<", ">", "<=", ">="):
+                if type(a) is not type(b):
+                    if {type(a), type(b)} == {int, float}:
+                        a, b = float(a), float(b)
+                    else:
+                        self.error(node, f"比较运算符 {value} 不支持 {type(a).__name__}/{type(b).__name__}")
+                if type(a) not in (int, float, str):
+                    self.error(node, f"比较运算符 {value} 只支持 int/float/str")
+            if value in ("==", "!=") and type(a) is not type(b):
+                if {type(a), type(b)} == {int, float}:
+                    a, b = float(a), float(b)
+                else:
+                    self.error(node, f"比较运算符 {value} 不允许比较不同类型：{type(a).__name__}/{type(b).__name__}")
+            def divide_values():
+                if type(a) is int and type(b) is int:
+                    if b == 0:
+                        raise ZeroDivisionError("整数除数为零")
+                    quotient = abs(a) // abs(b)
+                    return -quotient if (a < 0) != (b < 0) else quotient
+                return a / b
+            def floor_divide_values():
+                if b == 0:
+                    raise ZeroDivisionError("除数为零")
+                return a // b
+            def power_values():
+                return a ** b
             ops = {
                 "+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
-                "/": lambda: a / b, "%": lambda: a % b,
+                "/": divide_values, "//": floor_divide_values,
+                "%": lambda: a % b, "**": power_values,
                 "==": lambda: a == b, "!=": lambda: a != b,
                 "<": lambda: a < b, ">": lambda: a > b,
                 "<=": lambda: a <= b, ">=": lambda: a >= b,
@@ -928,6 +1068,19 @@ class QRuntime:
                 self.error(node, f"运算 {value} 失败：{exc}")
         if kind == "attribute":
             obj = self.eval_expr(node.children[0], scope)
+            if isinstance(obj, list):
+                if value == "add":
+                    return obj.append
+                if value == "remove":
+                    def remove_first(item):
+                        try:
+                            obj.remove(item)
+                            return True
+                        except ValueError:
+                            return False
+                    return remove_first
+                if value in ("append", "pop"):
+                    self.error(node, f"list 不支持 {value}()；添加元素请使用 add(值)，删除元素请使用 remove(值)")
             if isinstance(obj, QClass) and value in {"name", "runtime", "parent", "fields", "methods", "static_fields", "static_field_types"}:
                 self.error(node, f"类内部属性不可访问：{value}")
             try:
@@ -1357,6 +1510,13 @@ class QRuntime:
                     typ, name, expr = value
                     val = self.eval_expr(expr, scope)
                     expected = self.resolve_type(typ)
+                    if typ == "list" and node.list_types is not None:
+                        if not isinstance(val, list):
+                            self.error(node, f"{name} 初始化值必须是 list")
+                        try:
+                            val = QTypedList(val, node.list_types)
+                        except TypeError as exc:
+                            self.error(node, str(exc))
                     if expected is None:
                         self.error(node, f"未知声明类型：{typ}")
                     val = self.check_type(name, val, expected, node)
@@ -1391,8 +1551,19 @@ class QRuntime:
                             setattr(obj, target.value, val)
                         except Exception as exc:
                             self.error(node, f"成员赋值失败：{exc}")
+                    elif target.kind == "index":
+                        obj = self.eval_expr(target.children[0], scope)
+                        index = self.eval_expr(target.children[1], scope)
+                        if not isinstance(obj, list):
+                            self.error(node, "索引赋值目前只支持 list")
+                        if type(index) is not int:
+                            self.error(node, "列表索引必须是 int")
+                        try:
+                            obj[index] = val
+                        except IndexError:
+                            self.error(node, f"列表索引越界：{index}")
                     else:
-                        self.error(node, "赋值目标必须是变量名或对象成员")
+                        self.error(node, "赋值目标必须是变量名、对象成员或列表索引")
                 elif kind == "if":
                     body, other = node.children
                     self.execute(body if self.eval_expr(value, scope) else other, scope)
@@ -1400,10 +1571,37 @@ class QRuntime:
                     body = node.children[0]
                     count = 0
                     while self.eval_expr(value, scope):
-                        self.execute(body, scope)
+                        try:
+                            self.execute(body, scope)
+                        except QContinue:
+                            pass
+                        except QBreak:
+                            break
                         count += 1
                         if count > 1_000_000:
                             self.error(node, "循环执行超过 1000000 次，已中止")
+                elif kind == "for":
+                    variable, iterable_expr = value
+                    iterable = self.eval_expr(iterable_expr, scope)
+                    if not isinstance(iterable, (list, tuple, str)):
+                        self.error(node, "for in 循环要求 list、tuple 或 str")
+                    count = 0
+                    for item in iterable:
+                        scope.values[variable] = item
+                        scope.types[variable] = type(item)
+                        try:
+                            self.execute(node.children[0], scope)
+                        except QContinue:
+                            pass
+                        except QBreak:
+                            break
+                        count += 1
+                        if count > 1_000_000:
+                            self.error(node, "循环执行超过 1000000 次，已中止")
+                elif kind == "break":
+                    raise QBreak()
+                elif kind == "continue":
+                    raise QContinue()
                 elif kind == "return":
                     raise QReturn(self.eval_expr(value, scope) if value else None)
                 elif kind == "exit":
@@ -1418,6 +1616,8 @@ class QRuntime:
             except QExit:
                 raise
             except QReturn:
+                raise
+            except (QBreak, QContinue):
                 raise
             except Exception as exc:
                 self.error(node, f"执行 {kind} 语句失败：{exc}")

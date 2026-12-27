@@ -1,4 +1,4 @@
-# Qunorene Native Compiler 0.25.0
+# Qunorene Native Compiler 0.25.12
 # 将 Q 源码直接编译为独立 Windows x64 PE32+ 控制台程序。
 
 import ast
@@ -7,7 +7,7 @@ import struct
 import sys
 from dataclasses import dataclass
 
-VERSION = "0.25.0"
+VERSION = "0.25.12"
 
 # ================== PE 常量 ==================
 IMAGE_BASE     = 0x140000000
@@ -36,31 +36,38 @@ ILT_ReadFile       = 0x3058
 ILT_VirtualAlloc   = 0x3060
 ILT_LoadLibraryA   = 0x3068
 ILT_GetProcAddress = 0x3070
-IAT_GetStdHandle   = 0x3080
-IAT_WriteFile      = 0x3088
-IAT_ExitProcess    = 0x3090
-IAT_ReadFile       = 0x3098
-IAT_VirtualAlloc   = 0x30A0
-IAT_LoadLibraryA   = 0x30A8
-IAT_GetProcAddress = 0x30B0
-HINT_GetStdHandle  = 0x30C0
-HINT_WriteFile     = 0x30D0
-HINT_ExitProcess   = 0x30DC
-HINT_ReadFile      = 0x30EA
-HINT_VirtualAlloc  = 0x30F6
-HINT_LoadLibraryA  = 0x3106
-HINT_GetProcAddress= 0x3116
-DLL_KERNEL32       = 0x3130
+ILT_GetProcessHeap = 0x3078
+ILT_HeapAlloc      = 0x3080
+IAT_GetStdHandle   = 0x3090
+IAT_WriteFile      = 0x3098
+IAT_ExitProcess    = 0x30A0
+IAT_ReadFile       = 0x30A8
+IAT_VirtualAlloc   = 0x30B0
+IAT_LoadLibraryA   = 0x30B8
+IAT_GetProcAddress = 0x30C0
+IAT_GetProcessHeap = 0x30C8
+IAT_HeapAlloc      = 0x30D0
+HINT_GetStdHandle  = 0x30E0
+HINT_WriteFile     = 0x30F0
+HINT_ExitProcess   = 0x30FC
+HINT_ReadFile      = 0x310A
+HINT_VirtualAlloc  = 0x3116
+HINT_LoadLibraryA  = 0x3126
+HINT_GetProcAddress= 0x3136
+HINT_GetProcessHeap= 0x3148
+HINT_HeapAlloc     = 0x315A
+DLL_KERNEL32       = 0x3180
 
 # PE layout is computed per compilation. The first pass determines code/data
 # sizes; the second pass regenerates RIP-relative displacements with final RVAs.
 _IMPORT_RVA_FIELDS = (
     "IMPORT_DIR_RVA", "ILT_GetStdHandle", "ILT_WriteFile", "ILT_ExitProcess",
     "ILT_ReadFile", "ILT_VirtualAlloc", "ILT_LoadLibraryA", "ILT_GetProcAddress",
+    "ILT_GetProcessHeap", "ILT_HeapAlloc",
     "IAT_GetStdHandle", "IAT_WriteFile", "IAT_ExitProcess", "IAT_ReadFile",
-    "IAT_VirtualAlloc", "IAT_LoadLibraryA", "IAT_GetProcAddress",
+    "IAT_VirtualAlloc", "IAT_LoadLibraryA", "IAT_GetProcAddress", "IAT_GetProcessHeap", "IAT_HeapAlloc",
     "HINT_GetStdHandle", "HINT_WriteFile", "HINT_ExitProcess", "HINT_ReadFile",
-    "HINT_VirtualAlloc", "HINT_LoadLibraryA", "HINT_GetProcAddress", "DLL_KERNEL32",
+    "HINT_VirtualAlloc", "HINT_LoadLibraryA", "HINT_GetProcAddress", "HINT_GetProcessHeap", "HINT_HeapAlloc", "DLL_KERNEL32",
 )
 _IMPORT_OFFSETS = {name: globals()[name] - 0x3000 for name in _IMPORT_RVA_FIELDS}
 
@@ -69,11 +76,11 @@ def _set_pe_layout(code_size, data_size, has_resources=False):
     """Set aligned, non-overlapping RVAs for code, data, imports and resources."""
     global DATA_RVA, IMPORT_RVA, SECTION_SIZE, RESOURCE_RVA
     global IMPORT_DIR_RVA, ILT_GetStdHandle, ILT_WriteFile, ILT_ExitProcess
-    global ILT_ReadFile, ILT_VirtualAlloc, ILT_LoadLibraryA, ILT_GetProcAddress
+    global ILT_ReadFile, ILT_VirtualAlloc, ILT_LoadLibraryA, ILT_GetProcAddress, ILT_GetProcessHeap, ILT_HeapAlloc
     global IAT_GetStdHandle, IAT_WriteFile, IAT_ExitProcess, IAT_ReadFile
-    global IAT_VirtualAlloc, IAT_LoadLibraryA, IAT_GetProcAddress
+    global IAT_VirtualAlloc, IAT_LoadLibraryA, IAT_GetProcAddress, IAT_GetProcessHeap, IAT_HeapAlloc
     global HINT_GetStdHandle, HINT_WriteFile, HINT_ExitProcess, HINT_ReadFile
-    global HINT_VirtualAlloc, HINT_LoadLibraryA, HINT_GetProcAddress, DLL_KERNEL32
+    global HINT_VirtualAlloc, HINT_LoadLibraryA, HINT_GetProcAddress, HINT_GetProcessHeap, HINT_HeapAlloc, DLL_KERNEL32
     code_span = align(max(1, code_size), SECTION_ALIGN)
     data_span = align(max(1, data_size), SECTION_ALIGN)
     import_span = SECTION_ALIGN
@@ -115,13 +122,14 @@ class QNode:
     value: object = None
     children: list = None
     line: int = 0
+    list_types: tuple = None
 
 def lex(source):
     """把完整源码转换为带行号、缩进信息的 token。"""
     result = []
     indent_stack = [0]
     lines = source.splitlines()
-    multi_ops = ("==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "->")
+    multi_ops = ("**", "//", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "->")
     single = set("+-*/%=<>!(){}[],:.&")
     for line_no, raw in enumerate(lines, 1):
         # 注释只在字符串外生效
@@ -204,7 +212,7 @@ class QParser:
     PRECEDENCE = {
         "or": 1, "and": 2,
         "==": 3, "!=": 3, "<": 3, ">": 3, "<=": 3, ">=": 3, "in": 3,
-        "+": 4, "-": 4, "*": 5, "/": 5, "%": 5,
+        "+": 4, "-": 4, "*": 5, "/": 5, "//": 5, "%": 5, "**": 6,
     }
 
     def __init__(self, source):
@@ -243,12 +251,32 @@ class QParser:
                     reject_nested_resources(node.children[0], False)
                 elif node.kind == "class":
                     reject_nested_resources(node.children[0], False)
-                elif node.kind in ("if", "while"):
+                elif node.kind in ("if", "while", "for"):
                     reject_nested_resources(node.children[0], False)
                     if node.kind == "if" and len(node.children) > 1:
                         other = node.children[1]
                         reject_nested_resources(other if isinstance(other, list) else [other], False)
         reject_nested_resources(nodes)
+        def validate_loop_control(items, depth=0, function_boundary=False):
+            if function_boundary:
+                depth = 0
+            for item in items:
+                if item.kind in ("break", "continue") and depth <= 0:
+                    raise QSyntaxError(f"第 {item.line} 行：{item.kind} 只能用于循环内部")
+                if item.kind == "function":
+                    validate_loop_control(item.children[0], 0, True)
+                elif item.kind == "class":
+                    for member in item.children[0]:
+                        if member.kind == "function":
+                            validate_loop_control(member.children[0], 0, True)
+                elif item.kind in ("while", "for"):
+                    validate_loop_control(item.children[0], depth + 1)
+                elif item.kind == "if":
+                    validate_loop_control(item.children[0], depth)
+                    if len(item.children) > 1:
+                        other = item.children[1]
+                        validate_loop_control(other if isinstance(other, list) else [other], depth)
+        validate_loop_control(nodes)
         return nodes
 
     def expect_kind(self, kind):
@@ -308,6 +336,16 @@ class QParser:
                 self.take()
                 other = self.suite()
             return QNode("while" if keyword == "while" else "if", cond, [body, other] if keyword != "while" else [body], line)
+        if t.value == "for":
+            self.take()
+            variable = self.expect_kind("IDENT").value
+            self.expect("in")
+            iterable = self.expression()
+            body = self.suite()
+            return QNode("for", (variable, iterable), [body], line)
+        if t.value in ("break", "continue"):
+            keyword = self.take().value
+            return QNode(keyword, line=line)
         if t.value == "&":
             self.take()
             directive = self.expect_kind("IDENT").value
@@ -367,7 +405,7 @@ class QParser:
                 names.append(self.expect_kind("IDENT").value)
             return QNode("global", names, line=line)
         is_builtin_type = t.value in ("str", "int", "float", "bool")
-        is_named_type = (t.kind == "IDENT" and t.value not in {"return", "exit", "print", "input", "True", "False", "not", "else", "elif", "while", "if", "import", "global", "override", "static"} and self.tokens[self.pos + 1].kind == "IDENT")
+        is_named_type = (t.kind == "IDENT" and t.value not in {"return", "exit", "print", "input", "True", "False", "not", "else", "elif", "while", "for", "break", "continue", "if", "import", "global", "override", "static"} and self.tokens[self.pos + 1].kind == "IDENT")
         is_qualified_type = (t.kind == "IDENT" and self.tokens[self.pos + 1].value == "." and self.tokens[self.pos + 2].kind == "IDENT" and self.tokens[self.pos + 3].kind == "IDENT")
         if is_builtin_type or is_named_type or is_qualified_type:
             return self.declaration(line)
@@ -398,11 +436,31 @@ class QParser:
             self.take()
             typ += "." + self.expect_kind("IDENT").value
         name_token = self.expect_kind("IDENT")
-        if name_token.value in ("if", "elif", "else", "while", "func", "static", "override", "return", "import", "global", "exit"):
+        if name_token.value in ("if", "elif", "else", "while", "for", "break", "continue", "func", "static", "override", "return", "import", "global", "exit"):
             raise QSyntaxError(f"第 {name_token.line} 行：{name_token.value!r} 是保留字，不能用作变量名")
         self.expect("=")
         value = self.expression()
-        return QNode("static_declare" if static else "declare", (typ, name_token.value, value), line=line)
+        node = QNode("static_declare" if static else "declare", (typ, name_token.value, value), line=line)
+        if typ == "list" and self.at("->"):
+            self.take()
+            allowed = []
+            parenthesized = self.at("(")
+            if parenthesized:
+                self.take()
+            while True:
+                allowed.append(self.expect_kind("IDENT").value)
+                if not self.at(","):
+                    break
+                if not parenthesized:
+                    raise QSyntaxError(f"第 {line} 行：多个列表元素类型必须使用括号，例如 -> (int, str)")
+                self.take()
+            if parenthesized:
+                self.expect(")")
+            valid = {"int", "float", "bool", "str"}
+            if not allowed or any(t not in valid for t in allowed) or len(set(allowed)) != len(allowed):
+                raise QSyntaxError(f"第 {line} 行：list 元素类型必须是 int/float/bool/str，且不能重复")
+            node.list_types = tuple(allowed)
+        return node
 
     def function(self, line, static=False, override=False):
         name = self.expect_kind("IDENT").value
@@ -508,6 +566,21 @@ class QParser:
         elif t.value == "(":
             left = self.expression()
             self.expect(")")
+        elif t.value == "[":
+            elements = []
+            self.skip_parenthesized_lines()
+            if not self.at("]"):
+                while True:
+                    elements.append(self.expression())
+                    self.skip_parenthesized_lines()
+                    if not self.at(","):
+                        break
+                    self.take()
+                    self.skip_parenthesized_lines()
+                    if self.at("]"):
+                        break
+            self.expect("]")
+            left = QNode("list", None, elements, t.line)
         elif t.kind == "IDENT":
             if self.at("("):
                 left = QNode("call", (t.value, self.arguments()), line=t.line)
@@ -516,14 +589,22 @@ class QParser:
         else:
             raise QSyntaxError(f"第 {t.line} 行：无法开始表达式：{t.value!r}")
 
-        # Attribute access, e.g. math.sqrt(...), is parsed as a callable expression.
-        while self.at("."):
-            self.take()
-            attr = self.expect_kind("IDENT")
-            left = QNode("attribute", attr.value, [left], line=attr.line)
-            if self.at("("):
-                args = self.arguments()
-                left = QNode("method_call", args, [left], line=attr.line)
+        # Postfix attribute/method/index operations may be chained.
+        while True:
+            if self.at("."):
+                self.take()
+                attr = self.expect_kind("IDENT")
+                left = QNode("attribute", attr.value, [left], line=attr.line)
+                if self.at("("):
+                    args = self.arguments()
+                    left = QNode("method_call", args, [left], line=attr.line)
+            elif self.at("["):
+                self.take()
+                index = self.expression()
+                self.expect("]")
+                left = QNode("index", None, [left, index], line=t.line)
+            else:
+                break
 
         while True:
             op = self.cur().value
@@ -532,7 +613,7 @@ class QParser:
                 break
             self.take()
             self.skip_parenthesized_lines()
-            right = self.expression(prec + 1)
+            right = self.expression(prec if op == "**" else prec + 1)
             left = QNode("binary", op, [left, right], line=t.line)
         return left
 
@@ -626,7 +707,8 @@ def build_import_tables():
         (b"GetStdHandle", HINT_GetStdHandle), (b"WriteFile", HINT_WriteFile),
         (b"ExitProcess", HINT_ExitProcess), (b"ReadFile", HINT_ReadFile),
         (b"VirtualAlloc", HINT_VirtualAlloc), (b"LoadLibraryA", HINT_LoadLibraryA),
-        (b"GetProcAddress", HINT_GetProcAddress),
+        (b"GetProcAddress", HINT_GetProcAddress), (b"GetProcessHeap", HINT_GetProcessHeap),
+        (b"HeapAlloc", HINT_HeapAlloc),
     ]
     hints = [add_hint(name, rva) for name, rva in names]
     ilt = b"".join(u64(x) for x in hints) + u64(0)
@@ -944,7 +1026,7 @@ def build_pe(code, data, import_tables, *, windows_gui=False, resources=None):
     struct.pack_into("<II", dirs, 1 * 8, IMPORT_DIR_RVA, len(import_tables['import_dir']))
     if has_resources:
         struct.pack_into("<II", dirs, 2 * 8, RESOURCE_RVA, len(resources))
-    struct.pack_into("<II", dirs, 12 * 8, IAT_GetStdHandle, 0x40)
+    struct.pack_into("<II", dirs, 12 * 8, IAT_GetStdHandle, len(import_tables['iat']))
     opt += bytes(dirs)
 
     sec  = b".text\x00\x00\x00" + u32(text_size) + u32(TEXT_RVA)
@@ -966,9 +1048,9 @@ def build_pe(code, data, import_tables, *, windows_gui=False, resources=None):
     import_off = code_span + data_span
     section[import_off:import_off + len(import_tables['import_dir'])] = import_tables['import_dir']
     section[import_off + 0x40:import_off + 0x40 + len(import_tables['ilt'])] = import_tables['ilt']
-    section[import_off + 0x80:import_off + 0x80 + len(import_tables['iat'])] = import_tables['iat']
-    section[import_off + 0xC0:import_off + 0xC0 + len(import_tables['hint'])] = import_tables['hint']
-    section[import_off + 0x130:import_off + 0x130 + len(import_tables['dll'])] = import_tables['dll']
+    section[import_off + 0x90:import_off + 0x90 + len(import_tables['iat'])] = import_tables['iat']
+    section[import_off + 0xE0:import_off + 0xE0 + len(import_tables['hint'])] = import_tables['hint']
+    section[import_off + 0x180:import_off + 0x180 + len(import_tables['dll'])] = import_tables['dll']
     image = bytes(headers) + bytes(section)
     if has_resources:
         image += bytes(resources) + b"\x00" * (resource_raw - len(resources))
@@ -1215,7 +1297,7 @@ def _compile_main_int(program):
                 if name in slots: raise QCompileError(f"第 {node.line} 行：变量 {name!r} 重复声明")
                 slots[name] = 0x30 + len(slots) * 8
                 types[name] = typ
-            elif node.kind in ("if", "while"):
+            elif node.kind in ("if", "while", "for"):
                 collect_names(node.children[0])
                 if node.kind == "if" and len(node.children)>1:
                     other=node.children[1]
@@ -1233,7 +1315,7 @@ def _compile_main_int(program):
                 callee, args = item.value.value
                 if callee == "print" and len(args) == 1:
                     return True
-            if item.kind in ("if", "while"):
+            if item.kind in ("if", "while", "for"):
                 if contains_print(item.children[0]):
                     return True
                 if item.kind == "if" and len(item.children) > 1:
@@ -1447,11 +1529,11 @@ def _compile_ast_016(program, output="output.exe", *, target="windows-x86_64-pe"
 # ================== 0.17 multi-function native backend ==================
 
 def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=None):
-    """Compile typed int/bool functions to direct x64 code.
+    """Compile typed int/bool/float functions to direct x64 code.
 
-    Windows x64 ABI: RCX/RDX/R8/R9 arguments, RAX return, 32-byte shadow
-    space. Each function owns an RBP-based frame, so nested expression calls
-    do not invalidate local-variable addressing.
+    Internal Q ABI: RCX/RDX/R8/R9 argument slots, RAX return, 32-byte shadow
+    space. Float values travel as IEEE-754 bit patterns in the same GPR slots;
+    SSE2 is used for arithmetic. Each function owns an RBP-based frame.
     """
     class_meta = {}
     ffi_modules = set(ffi_modules)
@@ -1503,6 +1585,8 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
                     raise QCompileError(f"{cname}.{mname} 与父类方法签名不一致")
                 if mname == "init" and is_static: raise QCompileError("构造函数 init 不能是 static")
                 ret = "void" if mname == "init" and mret is None else mret
+                if any(pt == "float" for pt, _pn in params) or ret == "float":
+                    raise QCompileError(f"方法 {cname}.{mname} 的原生 float 参数/返回值将在后续阶段接入；当前请使用顶层函数")
                 if ret is None: raise QCompileError(f"方法 {cname}.{mname} 必须标注返回类型")
                 if mname == "init" and ret != "void": raise QCompileError(f"构造函数 {cname}.init 只能返回 void")
                 if ret not in ("int","bool","str","void") and ret not in class_node_map:
@@ -1520,8 +1604,13 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
     top_names = [n.value[0] for n in top_funcs]
     if len(set(top_names)) != len(top_names): raise QCompileError("顶层函数重复定义")
     if set(top_names) & set(class_meta): raise QCompileError("函数名与类名不能冲突")
-    if "__Q_str_concat" in top_names or "__Q_str_cmp" in top_names:
-        raise QCompileError("函数名 __Q_str_concat/__Q_str_cmp 是编译器保留名称")
+    reserved_native_names = {
+        "__Q_str_concat", "__Q_str_cmp", "__Q_int_pow", "__Q_pow", "__Q_floor",
+        "__Q_list_new", "__Q_list_add", "__Q_list_get", "__Q_list_set", "__Q_list_remove",
+    }
+    reserved_conflicts = sorted(reserved_native_names.intersection(top_names))
+    if reserved_conflicts:
+        raise QCompileError("函数名属于编译器保留名称：" + ", ".join(reserved_conflicts))
     funcs = list(top_funcs)
     method_owner_map = {}
     for cname in class_order:
@@ -1553,12 +1642,12 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             raise QCompileError(f"函数 {name} 最多支持 4 个参数")
         norm_params = []
         for typ, pname in params:
-            if typ not in ("int", "bool", "str") and typ not in class_meta:
-                raise QCompileError(f"函数 {name} 的参数 {pname!r} 必须显式标注 int 或 bool")
+            if typ not in ("int", "bool", "str", "float", "list") and typ not in class_meta:
+                raise QCompileError(f"函数 {name} 的参数 {pname!r} 类型暂不支持：{typ}")
             norm_params.append((typ, pname))
         if ret is None and name != "main":
             raise QCompileError(f"函数 {name!r} 必须显式标注返回类型 -> int、-> bool 或 -> void")
-        if ret not in (None, "int", "bool", "str", "void") and ret not in class_meta:
+        if ret not in (None, "int", "bool", "str", "float", "list", "void") and ret not in class_meta:
             raise QCompileError(f"函数 {name!r} 的返回类型 {ret!r} 暂不支持")
         if name == "main" and ret not in (None, "int", "void"):
             raise QCompileError("main 的返回类型只能是 int 或 void")
@@ -1582,11 +1671,14 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             elif n.kind == "assign": scan_strings_expr(n.value[1])
             elif n.kind == "return": scan_strings_expr(n.value)
             elif n.kind == "expr": scan_strings_expr(n.value)
-            elif n.kind in ("if", "while"):
-                scan_strings_expr(n.value); scan_strings(n.children[0])
+            elif n.kind in ("if", "while", "for"):
+                scan_strings_expr(n.value[1] if n.kind == "for" else n.value); scan_strings(n.children[0])
                 if n.kind == "if" and len(n.children)>1:
                     o=n.children[1]; scan_strings(o if isinstance(o,list) else [o])
     for f in funcs: scan_strings(f.children[0])
+    # Boolean values have language-level textual forms, matching the interpreter.
+    # Keep these in the ordinary immutable UTF-8 string pool for native print.
+    string_values.update(("True", "False", "msvcrt.dll", "pow", "floor"))
     # DLL names and exported symbols are collected solely from wdimport
     # declarations. Standard-library modules have no compiler-specific path.
     for function_name, spec in wd_specs.items():
@@ -1645,7 +1737,10 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
         features.add("bool")
     if string_values or any(p[0] == "str" for sig in signatures.values() for p in sig[0]) or any(sig[1] == "str" for sig in signatures.values()):
         features.add("string")
+    if any(p[0] == "float" for sig in signatures.values() for p in sig[0]) or any(sig[1] == "float" for sig in signatures.values()):
+        features.add("float")
     if any("input" in str(f.children) for f in funcs): features.add("input")
+    if any(p[0] == "list" for sig in signatures.values() for p in sig[0]) or any(sig[1] == "list" for sig in signatures.values()): features.add("list")
     def scan_bool_expr(e):
         if e is None: return
         if e.kind == "binary" and e.value in ("and", "or"): features.add("bool")
@@ -1669,6 +1764,8 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
                     other=n.children[1]; scan_bool(other if isinstance(other,list) else [other])
             elif n.kind == "while":
                 scan_bool_expr(n.value); scan_bool(n.children[0])
+            elif n.kind == "for":
+                scan_bool_expr(n.value[1]); scan_bool(n.children[0])
             elif n.kind == "expr": scan_bool_expr(n.value)
     for f in funcs: scan_bool(f.children[0])
 
@@ -1709,14 +1806,58 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
 
     def type_assignable(actual, expected):
         if actual == expected: return True
+        if actual == "int" and expected == "float": return True
         return actual in class_meta and expected in class_meta and class_is_subclass(actual, expected)
 
+    def _constant_int(expr):
+        if expr is None: return None
+        if expr.kind == "literal" and type(expr.value) is int: return expr.value
+        if expr.kind == "unary" and expr.value in ("+", "-"):
+            value = _constant_int(expr.children[0])
+            if value is not None: return value if expr.value == "+" else -value
+        if expr.kind == "binary" and expr.value in ("+", "-", "*", "/", "//", "%", "**"):
+            left = _constant_int(expr.children[0]); right = _constant_int(expr.children[1])
+            if left is None or right is None: return None
+            try:
+                if expr.value == "+": return left + right
+                if expr.value == "-": return left - right
+                if expr.value == "*": return left * right
+                if expr.value == "/":
+                    if right == 0: return None
+                    q = abs(left) // abs(right)
+                    return -q if (left < 0) != (right < 0) else q
+                if expr.value == "//": return left // right
+                if expr.value == "%": return left % right
+                if expr.value == "**" and right >= 0: return left ** right
+            except Exception:
+                return None
+        return None
+
     def infer(expr, env):
+        if expr.kind == "list":
+            for item in expr.children or []:
+                item_type = infer(item, env)
+                if item_type not in ("int", "float", "bool", "str"):
+                    raise QCompileError(f"第 {item.line} 行：原生 list 元素目前只支持 int/float/bool/str")
+            return "list"
+        if expr.kind == "index":
+            recv_type = infer(expr.children[0], env)
+            index_type = infer(expr.children[1], env)
+            if recv_type != "list":
+                raise QCompileError(f"第 {expr.line} 行：原生索引目前只支持 list")
+            if index_type != "int":
+                raise QCompileError(f"第 {expr.line} 行：列表索引必须是 int")
+            recv = expr.children[0]
+            declared = env.get("@list:" + recv.value) if recv.kind == "name" else None
+            if declared and len(declared) == 1:
+                return declared[0]
+            return "any"
         if expr.kind == "literal":
             if isinstance(expr.value, bool): return "bool"
             if isinstance(expr.value, int): return "int"
+            if isinstance(expr.value, float): return "float"
             if isinstance(expr.value, str): return "str"
-            raise QCompileError(f"第 {expr.line} 行：此阶段不支持浮点数表达式")
+            raise QCompileError(f"第 {expr.line} 行：不支持的字面量类型")
         if expr.kind == "name":
             if expr.value not in env: raise QCompileError(f"第 {expr.line} 行：未声明变量 {expr.value!r}")
             return env[expr.value]
@@ -1738,6 +1879,29 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             attr = callee.value
             recv = callee.children[0]
             args = expr.value
+            recv_type = env.get(recv.value) if recv.kind == "name" else infer(recv, env)
+            if recv_type == "list":
+                if attr == "add" and len(args) == 1:
+                    value_type = infer(args[0], env)
+                    if value_type not in ("int", "float", "bool", "str"):
+                        raise QCompileError(f"第 {expr.line} 行：原生 list.add 目前只支持 int/float/bool/str")
+                    declared = env.get("@list:" + recv.value) if recv.kind == "name" else None
+                    if declared and not any(value_type == t or value_type in ("int", "float") and t in ("int", "float") for t in declared):
+                        raise QCompileError(f"第 {expr.line} 行：列表不允许加入 {value_type}，允许类型为 {', '.join(declared)}")
+                    if declared == ("int",) and value_type == "float":
+                        raise QCompileError(f"第 {expr.line} 行：原生后端暂不支持向 int 列表加入 float；请先显式转换或将列表声明为 float")
+                    return "void"
+                if attr == "remove" and len(args) == 1:
+                    value_type = infer(args[0], env)
+                    if value_type not in ("int", "float", "bool", "str"):
+                        raise QCompileError(f"第 {expr.line} 行：list.remove 目前只支持 int/float/bool/str")
+                    declared = env.get("@list:" + recv.value) if recv.kind == "name" else None
+                    if declared and not any(value_type == t or value_type in ("int", "float") and t in ("int", "float") for t in declared):
+                        raise QCompileError(f"第 {expr.line} 行：列表不允许移除类型 {value_type}")
+                    return "bool"
+                if attr == "clear" and len(args) == 0:
+                    return "void"
+                raise QCompileError(f"第 {expr.line} 行：list 支持 add(值)、remove(值) 和 clear()")
             if recv.kind == "name" and recv.value in ffi_modules:
                 mod, fn = recv.value, attr
                 if mod == "wdthread":
@@ -1813,20 +1977,30 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             return mi["return"]
         if expr.kind == "unary":
             t = infer(expr.children[0], env)
-            if expr.value in ("+", "-") and t == "int": return "int"
+            if expr.value in ("+", "-") and t in ("int", "float"): return t
             if expr.value in ("!", "not") and t == "bool": return "bool"
             raise QCompileError(f"第 {expr.line} 行：一元运算符类型不匹配")
         if expr.kind == "binary":
             a, b = infer(expr.children[0], env), infer(expr.children[1], env)
             if expr.value == "+" and a == b == "str": return "str"
-            if expr.value in ("+", "-", "*", "/", "%") and a == b == "int": return "int"
-            if expr.value in ("<", ">", "<=", ">=") and a == b and (a == "int" or a == "str"): return "bool"
-            if expr.value in ("==", "!=") and a == b: return "bool"
+            if expr.value in ("+", "-", "*", "/", "//", "%") and a in ("int", "float") and b in ("int", "float"):
+                return "float" if "float" in (a, b) else "int"
+            if expr.value == "**" and a in ("int", "float") and b in ("int", "float"):
+                constant_exponent = _constant_int(expr.children[1]) if b == "int" else None
+                if a == b == "int" and constant_exponent is not None and constant_exponent >= 0:
+                    return "int"
+                return "float"
+            if expr.value in ("<", ">", "<=", ">=") and ((a in ("int", "float") and b in ("int", "float")) or (a == b == "str")): return "bool"
+            if expr.value in ("==", "!=") and (a == b or (a in ("int", "float") and b in ("int", "float"))): return "bool"
             if expr.value in ("and", "or") and a == b == "bool": return "bool"
             raise QCompileError(f"第 {expr.line} 行：运算符 {expr.value!r} 不支持 {a}/{b}")
         if expr.kind == "call":
             name, args = expr.value
             if name == "print": raise QCompileError(f"第 {expr.line} 行：print 只能作为语句使用")
+            if name == "len":
+                if len(args) != 1 or infer(args[0], env) != "list":
+                    raise QCompileError(f"第 {expr.line} 行：原生 len() 目前要求一个 list 参数")
+                return "int"
             if name == "input":
                 if args: raise QCompileError(f"第 {expr.line} 行：input() 不接受参数")
                 return "str"
@@ -1858,20 +2032,70 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
         for typ, pname in signatures[name][0]:
             if pname in env: raise QCompileError(f"函数 {name} 参数 {pname!r} 重复")
             env[pname] = typ; slots[pname] = next_slot; next_slot += 8
+        loop_variable_names = set()
+        active_loop_variables = set()
+        loop_variable_tag_names = {}
         def collect(nodes):
             nonlocal next_slot
             for node in nodes:
                 if node.kind == "declare":
                     typ, var, _ = node.value
-                    if typ not in ("int", "bool", "str") and typ not in class_meta: raise QCompileError(f"第 {node.line} 行：局部变量类型不支持：{typ}")
+                    if typ == "list": features.add("list")
+                    if typ not in ("int", "bool", "str", "float", "list") and typ not in class_meta: raise QCompileError(f"第 {node.line} 行：局部变量类型不支持：{typ}")
                     if typ == "str": features.add("string")
+                    if typ == "float": features.add("float")
                     if var in slots: raise QCompileError(f"第 {node.line} 行：变量 {var!r} 重复声明")
                     slots[var] = next_slot; next_slot += 8; env[var] = typ
+                    if typ == "list":
+                        declared = node.list_types
+                        if declared is None:
+                            # Legacy declarations infer a homogeneous element type when possible.
+                            init = node.value[2]
+                            element_types = [infer(x, env) for x in (init.children or [])] if init.kind == "list" else []
+                            if element_types and all(t == element_types[0] or t in ("int", "float") and element_types[0] in ("int", "float") for t in element_types):
+                                declared = ("float" if "float" in element_types else element_types[0],)
+                        if declared is not None:
+                            env["@list:" + var] = tuple(declared)
+                            init = node.value[2]
+                            if init.kind == "list":
+                                for item in init.children or []:
+                                    it = infer(item, env)
+                                    if not any(it == t or it in ("int", "float") and t in ("int", "float") for t in declared):
+                                        raise QCompileError(f"第 {item.line} 行：列表元素类型 {it} 不符合声明类型 {', '.join(declared)}")
+                                    if declared == ("int",) and it == "float":
+                                        raise QCompileError(f"第 {item.line} 行：原生后端暂不支持 float 元素写入 int 列表；请将列表声明为 float")
                 elif node.kind in ("if", "while"):
                     collect(node.children[0])
                     if node.kind == "if" and len(node.children) > 1:
                         other = node.children[1]
                         collect(other if isinstance(other, list) else [other])
+                elif node.kind == "for":
+                    variable, iterable = node.value
+                    if variable in active_loop_variables:
+                        raise QCompileError(f"第 {node.line} 行：嵌套 for 循环暂不允许重复使用循环变量 {variable!r}")
+                    if infer(iterable, env) != "list":
+                        raise QCompileError(f"第 {node.line} 行：原生 for in 目前只支持遍历 list")
+                    node._native_list_slot = f"__q_for_list_{node.line}_{len(slots)}"
+                    node._native_index_slot = f"__q_for_index_{node.line}_{len(slots)}"
+                    slots[node._native_list_slot] = next_slot; next_slot += 8; env[node._native_list_slot] = "list"
+                    slots[node._native_index_slot] = next_slot; next_slot += 8; env[node._native_index_slot] = "int"
+                    iterable_name = iterable.value if iterable.kind == "name" else None
+                    declared_elements = env.get("@list:" + iterable_name) if iterable_name else None
+                    inferred_loop_type = declared_elements[0] if declared_elements and len(declared_elements) == 1 else "any"
+                    if variable not in loop_variable_names:
+                        if variable in slots:
+                            raise QCompileError(f"第 {node.line} 行：for 循环变量 {variable!r} 与已有变量冲突")
+                        slots[variable] = next_slot; next_slot += 8; env[variable] = inferred_loop_type
+                        tag_name = f"__q_for_tag_{node.line}_{len(slots)}"
+                        slots[tag_name] = next_slot; next_slot += 8; env[tag_name] = "int"
+                        loop_variable_names.add(variable)
+                        loop_variable_tag_names[variable] = tag_name
+                    node._native_tag_slot = loop_variable_tag_names[variable]
+                    active_loop_variables.add(variable)
+                    collect(node.children[0])
+                    active_loop_variables.remove(variable)
+                elif node.kind in ("break", "continue"):
+                    pass
                 elif node.kind not in ("assign", "expr", "return"):
                     raise QCompileError(f"第 {node.line} 行：函数中不支持 {node.kind} 语句")
         body = fn.children[0]
@@ -1882,34 +2106,61 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             if parent_class and owner_method and not owner_method["static"]:
                 env["__q_parent_class__"] = parent_class
         collect(body)
+        tag_slots = {}
+        def collect_tag_slots(nodes):
+            for item in nodes:
+                if item.kind == "for":
+                    tag_slots[item.value[0]] = slots[item._native_tag_slot]
+                    collect_tag_slots(item.children[0])
+                elif item.kind in ("if", "while", "for"):
+                    collect_tag_slots(item.children[0])
+                    if item.kind == "if" and len(item.children) > 1:
+                        other = item.children[1]
+                        collect_tag_slots(other if isinstance(other, list) else [other])
+        collect_tag_slots(body)
         initialized = set(pname for _, pname in signatures[name][0])
-        def validate(nodes):
+        def validate(nodes, loop_depth=0):
             for node in nodes:
                 if node.kind == "declare":
                     typ, var, val = node.value
-                    actual = infer(val, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_")})
+                    actual = infer(val, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_") or k.startswith("@list:")})
                     if not type_assignable(actual, typ): raise QCompileError(f"第 {node.line} 行：{var} 初始化类型应为 {typ}，实际为 {actual}")
                     initialized.add(var)
                 elif node.kind == "assign":
                     target, val = node.value
-                    visible = {k:v for k,v in env.items() if k in initialized or k.startswith("__q_")}
+                    visible = {k:v for k,v in env.items() if k in initialized or k.startswith("__q_") or k.startswith("@list:")}
                     if target.kind == "name":
                         if target.value not in initialized: raise QCompileError(f"第 {node.line} 行：赋值目标必须是已初始化的局部变量")
                         expected = env[target.value]
                     elif target.kind == "attribute":
                         expected = infer(target, visible)
+                    elif target.kind == "index":
+                        if infer(target.children[0], visible) != "list" or infer(target.children[1], visible) != "int":
+                            raise QCompileError(f"第 {node.line} 行：列表索引赋值要求 list[int]")
+                        list_expr = target.children[0]
+                        declared = visible.get("@list:" + list_expr.value) if list_expr.kind == "name" else None
+                        expected = declared[0] if declared and len(declared) == 1 else "any"
                     else:
                         raise QCompileError(f"第 {node.line} 行：不支持的赋值目标")
                     actual = infer(val, visible)
-                    if not type_assignable(actual, expected): raise QCompileError(f"第 {node.line} 行：赋值类型不匹配")
+                    if expected == "any" and actual == "any":
+                        raise QCompileError(f"第 {node.line} 行：暂不支持把动态 list 索引值直接复制到另一个索引位置")
+                    if expected == "any" and target.kind == "index":
+                        list_expr = target.children[0]
+                        declared = visible.get("@list:" + list_expr.value) if list_expr.kind == "name" else None
+                        if declared and not any(actual == t or actual in ("int", "float") and t in ("int", "float") for t in declared):
+                            raise QCompileError(f"第 {node.line} 行：列表不允许写入 {actual}，允许类型为 {', '.join(declared)}")
+                        if declared == ("int",) and actual == "float":
+                            raise QCompileError(f"第 {node.line} 行：原生后端暂不支持向 int 列表写入 float；请将列表声明为 float")
+                    if expected != "any" and not type_assignable(actual, expected): raise QCompileError(f"第 {node.line} 行：赋值类型不匹配")
                 elif node.kind == "expr":
                     expr = node.value
                     if expr.kind == "call" and expr.value[0] == "print":
                         if len(expr.value[1]) != 1: raise QCompileError(f"第 {node.line} 行：print 需要一个参数")
-                        if infer(expr.value[1][0], {k:v for k,v in env.items() if k in initialized}) not in ("int", "bool", "str"):
-                            raise QCompileError(f"第 {node.line} 行：当前 print 仅支持 int/bool/str")
+                        if infer(expr.value[1][0], {k:v for k,v in env.items() if k in initialized}) not in ("int", "bool", "str", "float", "any"):
+                            raise QCompileError(f"第 {node.line} 行：当前 print 仅支持 int/bool/str/float 或 list 索引值")
                     elif expr.kind == "method_call":
-                        infer(expr, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_")})
+                        infer(expr, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_") or k.startswith("@list:")})
                     elif expr.kind == "call":
                         fname, args = expr.value
                         if fname not in signatures: raise QCompileError(f"第 {node.line} 行：未知函数 {fname!r}")
@@ -1920,16 +2171,28 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
                             if not type_assignable(at,pt): raise QCompileError(f"第 {arg.line} 行：函数 {fname} 参数类型应为 {pt}，实际为 {at}")
                     else: raise QCompileError(f"第 {node.line} 行：暂不支持表达式语句")
                 elif node.kind in ("if", "while"):
-                    if infer(node.value, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_")}) != "bool":
+                    if infer(node.value, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_") or k.startswith("@list:")}) != "bool":
                         raise QCompileError(f"第 {node.line} 行：条件必须为 bool")
                     before = set(initialized)
-                    validate(node.children[0]); initialized.clear(); initialized.update(before)
+                    validate(node.children[0], loop_depth + (1 if node.kind == "while" else 0)); initialized.clear(); initialized.update(before)
                     if node.kind == "if" and len(node.children) > 1:
                         other = node.children[1]
-                        validate(other if isinstance(other, list) else [other])
+                        validate(other if isinstance(other, list) else [other], loop_depth)
                         initialized.clear(); initialized.update(before)
+                elif node.kind == "for":
+                    variable, iterable = node.value
+                    visible = {k:v for k,v in env.items() if k in initialized or k.startswith("__q_") or k.startswith("@list:")}
+                    if infer(iterable, visible) != "list":
+                        raise QCompileError(f"第 {node.line} 行：for in 目前只支持遍历 list")
+                    before = set(initialized)
+                    initialized.add(variable)
+                    validate(node.children[0], loop_depth + 1)
+                    initialized.clear(); initialized.update(before)
+                elif node.kind in ("break", "continue"):
+                    if loop_depth <= 0:
+                        raise QCompileError(f"第 {node.line} 行：{node.kind} 只能用于循环内部")
                 elif node.kind == "return":
-                    actual = "void" if node.value is None else infer(node.value, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_")})
+                    actual = "void" if node.value is None else infer(node.value, {k:v for k,v in env.items() if k in initialized or k.startswith("__q_") or k.startswith("@list:")})
                     if not (name == "main" and node.value is None) and not type_assignable(actual, ret):
                         raise QCompileError(f"第 {node.line} 行：函数 {name} 返回类型应为 {ret}，实际为 {actual}")
         validate(body)
@@ -1944,7 +2207,7 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             return False
         if ret != "void" and name != "main" and not always_returns(body):
             raise QCompileError(f"函数 {name!r} 可能执行到末尾；必须保证所有路径返回值")
-        fn_info[name] = {"fn":fn, "env":env, "slots":slots, "body":body,
+        fn_info[name] = {"fn":fn, "env":env, "slots":slots, "tag_slots":tag_slots, "body":body,
                          "frame":8 + align(8 + max(0, next_slot - 16) + 0x28, 16), "return":ret,
                          "param_names":[p[1] for p in signatures[name][0]],
                          "owner_class":method_owner_map.get(name)}
@@ -1965,12 +2228,40 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             elif n.kind == "declare" and in_expr(n.value[2]): return True
             elif n.kind == "return" and in_expr(n.value): return True
             elif n.kind == "expr" and in_expr(n.value): return True
-            elif n.kind in ("if","while"):
-                if in_expr(n.value) or contains_super_init(n.children[0]): return True
+            elif n.kind in ("if","while","for"):
+                test_expr = n.value[1] if n.kind == "for" else n.value
+                if in_expr(test_expr) or contains_super_init(n.children[0]): return True
                 if n.kind == "if" and len(n.children)>1:
                     o=n.children[1]
                     if contains_super_init(o if isinstance(o,list) else [o]): return True
         return False
+
+    def emit_as_type(expr, info, expected, stack_depth=0):
+        """Emit a value in the representation required by its declared type.
+
+        Native float values are IEEE-754 binary64 bit patterns in GPRs. This
+        keeps the compiler's private function ABI uniform while SSE2 performs
+        the actual floating-point operations.
+        """
+        actual = infer(expr, info["env"])
+        emit_expr(expr, info, stack_depth)
+        if expected == "float" and actual == "int":
+            code.extend(b"\xF2\x48\x0F\x2A\xC0")  # cvtsi2sd xmm0,rax
+            code.extend(b"\x66\x48\x0F\x7E\xC0")  # movq rax,xmm0
+        elif expected == "float" and actual == "float":
+            tagged = False
+            if expr.kind == "name" and expr.value in info.get("tag_slots", {}):
+                tagged = True
+            elif expr.kind == "index" and expr.children[0].kind == "name":
+                allowed = info["env"].get("@list:" + expr.children[0].value, ())
+                tagged = "float" in allowed
+            if tagged:
+                # A float-typed list may also contain int values. The list
+                # runtime tag decides whether the payload needs promotion.
+                code.extend(b"\x48\x83\xFA\x01")
+                skip = _emit_jcc(code, 0x85)
+                code.extend(b"\xF2\x48\x0F\x2A\xC0\x66\x48\x0F\x7E\xC0")
+                _patch_rel32(code, skip, len(code))
 
     def emit_call_values(target, args, info, stack_depth=0, receiver=None):
         all_args = ([receiver] if receiver is not None else []) + list(args)
@@ -1985,20 +2276,128 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
         emit_rel_call(target)
         code.extend(b"\x48\x81\xC4"+u32(reserve))
 
+    def _list_tag(expr, info):
+        typ = infer(expr, info["env"])
+        return {"int": 1, "float": 2, "bool": 3, "str": 4}.get(typ, 0)
+
     def emit_expr(expr, info, stack_depth=0):
         slots = info["slots"]
+        if expr.kind == "list":
+            emit_call_values("__Q_list_new", [], info, stack_depth)
+            code.append(0x50)  # keep list handle on the evaluation stack
+            for item in (expr.children or []):
+                emit_expr(item, info, stack_depth + 1)
+                code.append(0x50)  # preserve item payload
+                current_depth = stack_depth + 2
+                reserve = 64 + (8 if current_depth % 2 else 0)
+                code.extend(b"\x48\x81\xEC" + u32(reserve))
+                code.extend(b"\x48\x8B\x8C\x24" + i32(reserve + 8))
+                code.extend(b"\xBA" + u32(_list_tag(item, info)))
+                code.extend(b"\x4C\x8B\x84\x24" + i32(reserve))
+                emit_rel_call("__Q_list_add")
+                code.extend(b"\x48\x81\xC4" + u32(reserve))
+                code.append(0x58)  # discard item payload; list handle remains
+            code.append(0x58)  # return list handle in RAX
+            return
+        if expr.kind == "index":
+            emit_call_values("__Q_list_get", [expr.children[1]], info, stack_depth, receiver=expr.children[0])
+            return
         if expr.kind == "literal" and isinstance(expr.value, (int, bool)):
             code.extend(b"\x48\xB8" + u64(int(expr.value) & 0xFFFFFFFFFFFFFFFF)); return
+        if expr.kind == "literal" and isinstance(expr.value, float):
+            features.add("float")
+            bits = struct.unpack("<Q", struct.pack("<d", expr.value))[0]
+            code.extend(b"\x48\xB8" + u64(bits)); return
         if expr.kind == "literal" and isinstance(expr.value, str):
             next_rva = TEXT_RVA + len(code) + 7
             code.extend(b"\x48\x8D\x05" + i32(string_rvas[expr.value] - next_rva)); return
         if expr.kind == "name":
-            code.extend(b"\x48\x8B\x85" + i32(-slots[expr.value])); return
-        if expr.kind == "unary":
-            emit_expr(expr.children[0], info, stack_depth)
-            if expr.value == "-": code.extend(b"\x48\xF7\xD8")
-            elif expr.value in ("!", "not"): code.extend(b"\x48\x85\xC0\x0F\x94\xC0\x48\x0F\xB6\xC0")
+            code.extend(b"\x48\x8B\x85" + i32(-slots[expr.value]))
+            if expr.value in info.get("tag_slots", {}):
+                code.extend(b"\x48\x8B\x95" + i32(-info["tag_slots"][expr.value]))
             return
+        if expr.kind == "unary":
+            inner_type = infer(expr.children[0], info["env"])
+            emit_expr(expr.children[0], info, stack_depth)
+            if expr.value == "-":
+                if inner_type == "float":
+                    code.extend(b"\x48\xB9" + u64(0x8000000000000000))
+                    code.extend(b"\x48\x31\xC8")  # flip IEEE-754 sign bit
+                else:
+                    code.extend(b"\x48\xF7\xD8")
+            elif expr.value in ("!", "not"):
+                code.extend(b"\x48\x85\xC0\x0F\x94\xC0\x48\x0F\xB6\xC0")
+            return
+        if expr.kind == "binary":
+            left_type = infer(expr.children[0], info["env"])
+            right_type = infer(expr.children[1], info["env"])
+            if left_type in ("int", "float") and right_type in ("int", "float") and ("float" in (left_type, right_type) or expr.value == "**" and infer(expr, info["env"]) == "float"):
+                op = expr.value
+                if op == "**":
+                    reserve = 48 + (8 if stack_depth % 2 else 0)
+                    code.extend(b"\x48\x81\xEC" + u32(reserve))
+                    emit_as_type(expr.children[0], info, "float", stack_depth + reserve // 8)
+                    code.extend(b"\x48\x89\x84\x24" + i32(32))
+                    emit_as_type(expr.children[1], info, "float", stack_depth + reserve // 8)
+                    code.extend(b"\x48\x89\x84\x24" + i32(40))
+                    code.extend(b"\x48\x8B\x8C\x24\x20\x00\x00\x00\x48\x8B\x94\x24\x28\x00\x00\x00")
+                    emit_rel_call("__Q_pow")
+                    code.extend(b"\x48\x81\xC4" + u32(reserve))
+                    return
+                if op not in ("+", "-", "*", "/", "//", "%", "==", "!=", "<", ">", "<=", ">="):
+                    raise QCompileError(f"第 {expr.line} 行：原生 float 不支持运算符 {op!r}")
+                emit_as_type(expr.children[0], info, "float", stack_depth)
+                code.append(0x50)  # preserve left IEEE-754 bits
+                emit_as_type(expr.children[1], info, "float", stack_depth + 1)
+                code.extend(b"\x66\x48\x0F\x6E\xC8")  # movq xmm1,rax
+                code.extend(b"\x59")  # pop rcx
+                code.extend(b"\x66\x48\x0F\x6E\xC1")  # movq xmm0,rcx
+                if op == "+": code.extend(b"\xF2\x0F\x58\xC1")
+                elif op == "-": code.extend(b"\xF2\x0F\x5C\xC1")
+                elif op == "*": code.extend(b"\xF2\x0F\x59\xC1")
+                elif op == "/": code.extend(b"\xF2\x0F\x5E\xC1")
+                elif op in ("//", "%"):
+                    # Use the Windows CRT floor(double), avoiding the signed
+                    # int64 conversion range limit for large finite quotients.
+                    # Keep original a/b on the evaluation stack for modulo.
+                    code.append(0x51)  # push a (RCX still contains a bits)
+                    # xmm1 currently holds b; preserve its bits too.
+                    code.extend(b"\x66\x48\x0F\x7E\xC9")  # movq rcx,xmm1
+                    code.append(0x51)  # push b
+                    code.extend(b"\x48\x8B\x4C\x24\x08")  # rcx = a
+                    code.extend(b"\x66\x48\x0F\x6E\xC1")  # xmm0 = a
+                    code.extend(b"\x66\x48\x0F\x6E\x0C\x24")  # xmm1 = b
+                    code.extend(b"\xF2\x0F\x5E\xC1")  # xmm0 = a/b
+                    code.extend(b"\x66\x48\x0F\x7E\xC1")  # rcx = quotient bits
+                    current_depth = stack_depth + 2
+                    reserve = 48 + (8 if current_depth % 2 else 0)
+                    code.extend(b"\x48\x81\xEC" + u32(reserve))
+                    emit_rel_call("__Q_floor")
+                    code.extend(b"\x48\x81\xC4" + u32(reserve))
+                    code.extend(b"\x66\x48\x0F\x6E\xD0")  # xmm2 = floor quotient
+                    if op == "//":
+                        code.extend(b"\x48\x83\xC4\x10")  # discard a/b
+                        code.extend(b"\x66\x48\x0F\x7E\xD0")
+                        return
+                    code.extend(b"\x48\x8B\x04\x24\x66\x48\x0F\x6E\xC8")  # xmm1 = b
+                    code.extend(b"\x48\x8B\x44\x24\x08\x66\x48\x0F\x6E\xD8")  # xmm3 = a
+                    code.extend(b"\xF2\x0F\x59\xD1\xF2\x0F\x5C\xDA")
+                    code.extend(b"\x66\x48\x0F\x7E\xD8\x48\x83\xC4\x10")
+                    return
+                else:
+                    code.extend(b"\x66\x0F\x2E\xC1")  # ucomisd xmm0,xmm1
+                    setop = {"==":b"\x0F\x94\xC0", "!=":b"\x0F\x95\xC0", "<":b"\x0F\x92\xC0", ">":b"\x0F\x97\xC0", "<=":b"\x0F\x96\xC0", ">=":b"\x0F\x93\xC0"}[op]
+                    code.extend(setop)
+                    if op in ("==", "<", "<="):
+                        code.extend(b"\x0F\x9B\xC1\x20\xC8")
+                    elif op == "!=":
+                        code.extend(b"\x0F\x9A\xC1\x08\xC8")
+                    elif op == ">=":
+                        code.extend(b"\x0F\x9B\xC1\x20\xC8")
+                    code.extend(b"\x48\x0F\xB6\xC0")
+                    return
+                code.extend(b"\x66\x48\x0F\x7E\xC0")
+                return
         if expr.kind == "binary" and expr.value == "+" and infer(expr.children[0],info["env"]) == "str":
             emit_call_values("__Q_str_concat", [expr.children[0],expr.children[1]], info, stack_depth)
             return
@@ -2018,9 +2417,36 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             if op=="+": code.extend(b"\x48\x01\xC8")
             elif op=="-": code.extend(b"\x48\x29\xC1\x48\x89\xC8")
             elif op=="*": code.extend(b"\x48\x0F\xAF\xC1")
-            elif op in ("/", "%"):
+            elif op == "**":
+                # Integer exponent is statically known to be non-negative.
+                # Reorder operands into the helper ABI (base, exponent).
+                code.extend(b"\x48\x89\xC2")  # RCX=base, RDX=exponent
+                emit_rel_call("__Q_int_pow")
+            elif op in ("/", "//", "%"):
                 code.extend(b"\x49\x89\xC0\x48\x89\xC8\x48\x99\x49\xF7\xF8")
-                if op=="%": code.extend(b"\x48\x89\xD0")
+                if op in ("//", "%"):
+                    code.extend(b"\x48\x85\xD2")
+                    rem_zero = _emit_jcc(code, 0x84)
+                    code.extend(b"\x48\x85\xC9")  # test dividend sign
+                    dividend_negative = _emit_jcc(code, 0x88)
+                    code.extend(b"\x4D\x85\xC0")  # positive dividend: divisor >= 0 means same sign
+                    same_sign_positive = _emit_jcc(code, 0x89)
+                    adjust = len(code)
+                    if op == "//": code.extend(b"\x48\xFF\xC8")
+                    else: code.extend(b"\x4C\x01\xC2")
+                    adjusted_done = _emit_jmp(code)
+                    negative_dividend = len(code)
+                    _patch_rel32(code, dividend_negative, negative_dividend)
+                    code.extend(b"\x4D\x85\xC0")
+                    same_sign_negative = _emit_jcc(code, 0x88)
+                    adjust_negative = _emit_jmp(code)
+                    done_adjust = len(code)
+                    _patch_rel32(code, same_sign_positive, done_adjust)
+                    _patch_rel32(code, same_sign_negative, done_adjust)
+                    _patch_rel32(code, rem_zero, done_adjust)
+                    _patch_rel32(code, adjusted_done, done_adjust)
+                    _patch_rel32(code, adjust_negative, adjust)
+                if op == "%": code.extend(b"\x48\x89\xD0")
             else:
                 code.extend(b"\x48\x39\xC1")
                 cc={"==":0x94,"!=":0x95,"<":0x9C,">":0x9F,"<=":0x9E,">=":0x9D}[op]
@@ -2048,6 +2474,20 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             return
         if expr.kind == "method_call":
             callee=expr.children[0]; mname=callee.value; recv=callee.children[0]; args=expr.value
+            recv_type = info["env"].get(recv.value) if recv.kind == "name" else infer(recv, info["env"])
+            if recv_type == "list":
+                if mname == "add" and len(args) == 1:
+                    tag_node = QNode("literal", _list_tag(args[0], info), line=expr.line)
+                    emit_call_values("__Q_list_add", [tag_node, args[0]], info, stack_depth, receiver=recv)
+                    return
+                if mname == "remove" and len(args) == 1:
+                    tag_node = QNode("literal", _list_tag(args[0], info), line=expr.line)
+                    emit_call_values("__Q_list_remove", [tag_node, args[0]], info, stack_depth, receiver=recv)
+                    return
+                if mname == "clear" and len(args) == 0:
+                    emit_call_values("__Q_list_clear", [], info, stack_depth, receiver=recv)
+                    return
+                raise QCompileError(f"第 {expr.line} 行：list 支持 add(值)、remove(值) 和 clear()")
             if recv.kind == "name" and recv.value in ffi_modules:
                 mod = recv.value
                 if mod == "wdthread":
@@ -2285,6 +2725,11 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             return
         if expr.kind == "call":
             fname,args=expr.value
+            if fname == "len":
+                if len(args) != 1 or infer(args[0], info["env"]) != "list":
+                    raise QCompileError(f"第 {expr.line} 行：原生 len() 目前要求一个 list 参数")
+                emit_call_values("__Q_list_len", [], info, stack_depth, receiver=args[0])
+                return
             if fname in class_meta:
                 ci=class_meta[fname]; init_mi=find_method(fname,"init")
                 reserve=32+align((len(args)+1)*8,16)+(8 if stack_depth%2 else 0)
@@ -2377,14 +2822,58 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             reserve=32+align(len(args)*8,16)+(8 if stack_depth%2 else 0)
             tempbase=32+(8 if stack_depth%2 else 0)
             code.extend(b"\x48\x81\xEC"+u32(reserve))
+            expected_params = signatures[fname][0]
             for i,arg in enumerate(args):
-                emit_expr(arg,info,stack_depth+reserve//8)
+                emit_as_type(arg,info,expected_params[i][0],stack_depth+reserve//8)
                 code.extend(b"\x48\x89\x84\x24"+i32(tempbase+i*8))
             regs=(b"\x48\x8B\x8C\x24",b"\x48\x8B\x94\x24",b"\x4C\x8B\x84\x24",b"\x4C\x8B\x8C\x24")
             for i in range(len(args)): code.extend(regs[i]+i32(tempbase+i*8))
             emit_rel_call(fname)
             code.extend(b"\x48\x81\xC4"+u32(reserve)); return
         raise QCompileError(f"第 {expr.line} 行：暂不支持表达式 {expr.kind}")
+
+    def emit_print_any():
+        # RDX is the runtime element tag returned by __Q_list_get.
+        code.extend(b"\x48\x83\xFA\x04")
+        is_string = _emit_jcc(code, 0x84)
+        code.extend(b"\x48\x83\xFA\x02")
+        is_float = _emit_jcc(code, 0x84)
+        code.extend(b"\x48\x83\xFA\x03")
+        is_bool = _emit_jcc(code, 0x84)
+        _emit_print_i64(code)
+        done_int = _emit_jmp(code)
+        string_offset = len(code)
+        _patch_rel32(code, is_string, string_offset)
+        emit_print_str()
+        done_string = _emit_jmp(code)
+        float_offset = len(code)
+        _patch_rel32(code, is_float, float_offset)
+        emit_print_float()
+        done_float = _emit_jmp(code)
+        bool_offset = len(code)
+        _patch_rel32(code, is_bool, bool_offset)
+        emit_print_bool()
+        done_bool = _emit_jmp(code)
+        end = len(code)
+        _patch_rel32(code, done_int, end)
+        _patch_rel32(code, done_string, end)
+        _patch_rel32(code, done_float, end)
+        _patch_rel32(code, done_bool, end)
+
+    def emit_print_bool():
+        # RAX is normalized to 0/1. Select the language spelling and reuse
+        # the UTF-8 string writer so interpreter/native print agree.
+        code.extend(b"\x48\x85\xC0")
+        to_false = _emit_jcc(code, 0x84)
+        next_rva = TEXT_RVA + len(code) + 7
+        code.extend(b"\x48\x8D\x05" + i32(string_rvas["True"] - next_rva))
+        to_done = _emit_jmp(code)
+        false_offset = len(code)
+        _patch_rel32(code, to_false, false_offset)
+        next_rva = TEXT_RVA + len(code) + 7
+        code.extend(b"\x48\x8D\x05" + i32(string_rvas["False"] - next_rva))
+        _patch_rel32(code, to_done, len(code))
+        emit_print_str()
 
     def emit_print_str():
         # RAX points to a NUL-terminated UTF-8 string.
@@ -2411,9 +2900,101 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
         next_rva = TEXT_RVA + len(code) + 6
         code.extend(b"\xFF\x15"+i32(IAT_WriteFile-next_rva))
 
+    def emit_print_float():
+        """Print binary64 with up to six fractional decimal digits.
+
+        The standalone runtime has no CRT dependency. Values are converted to
+        fixed-point micro-units, trailing fractional zeroes are removed, and
+        the output is written through kernel32!WriteFile.
+        """
+        # Keep the sign separately (including negative zero), then abs(value).
+        code.extend(b"\x45\x31\xDB\x48\x89\xC1\x48\x0F\xBA\xE1\x3F\x41\x0F\x92\xC3")
+        code.extend(b"\x48\xB9" + u64(0x7FFFFFFFFFFFFFFF) + b"\x48\x21\xC8")
+        code.extend(b"\x66\x48\x0F\x6E\xC0")  # movq xmm0,rax
+        code.extend(b"\x48\xB9" + u64(struct.unpack("<Q", struct.pack("<d", 1000000.0))[0]))
+        code.extend(b"\x66\x48\x0F\x6E\xC9")  # movq xmm1,rcx
+        code.extend(b"\xF2\x0F\x59\xC1")  # mulsd xmm0,xmm1
+        # cvttsd2si returns INT64_MIN for NaN or out-of-range values. Guard
+        # those cases explicitly before the unsigned decimal conversion.
+        max_scaled = float((1 << 63) - 1024)
+        code.extend(b"\x48\xB9" + u64(struct.unpack("<Q", struct.pack("<d", max_scaled))[0]))
+        code.extend(b"\x66\x48\x0F\x6E\xC9")  # movq xmm1,rcx
+        code.extend(b"\x66\x0F\x2E\xC1")  # ucomisd xmm0,xmm1
+        too_large = _emit_jcc(code, 0x87)  # ja
+        unordered = _emit_jcc(code, 0x8A)  # jp (NaN)
+        skip_error = _emit_jmp(code)
+        error_offset = len(code)
+        code.extend(b"\xB9\x01\x00\x00\x00")  # mov ecx,1
+        next_rva = TEXT_RVA + len(code) + 6
+        code.extend(b"\xFF\x15" + i32(IAT_ExitProcess - next_rva))
+        continue_offset = len(code)
+        _patch_rel32(code, too_large, error_offset)
+        _patch_rel32(code, unordered, error_offset)
+        _patch_rel32(code, skip_error, continue_offset)
+        code.extend(b"\xF2\x48\x0F\x2C\xC0")  # cvttsd2si rax,xmm0
+        next_rva = TEXT_RVA + len(code) + 7
+        code.extend(b"\x48\x8D\x3D" + i32(DATA_RVA + 0x1FF - next_rva))
+        # Extract six fractional digits, least-significant first.
+        for _ in range(6):
+            code.extend(b"\x31\xD2\xB9\x0A\x00\x00\x00\x48\xF7\xF1\x80\xC2\x30\x88\x17\x48\xFF\xCF")
+        next_rva = TEXT_RVA + len(code) + 7
+        code.extend(b"\x4C\x8D\x15" + i32(DATA_RVA + 0x1FF - next_rva))  # lea r10,[rip+buffer_end]
+        code.extend(b"\x49\x89\xF9")  # r9 = gap between integer/fraction
+        code.extend(b"\x48\xFF\xCF")  # leave one byte for decimal point
+        code.extend(b"\x49\x8D\x49\x01")  # rcx = first fractional digit
+        code.extend(b"\x45\x31\xC0")  # r8d = fraction-present flag
+        trim_loop = len(code)
+        code.extend(b"\x49\x39\xCA")  # cmp r10,rcx
+        all_zero = _emit_jcc(code, 0x82)
+        code.extend(b"\x41\x80\x3A\x30")
+        fraction_ready = _emit_jcc(code, 0x85)
+        code.extend(b"\x49\xFF\xCA")
+        trim_back = _emit_jmp(code); _patch_rel32(code, trim_back, trim_loop)
+        ready_offset = len(code)
+        _patch_rel32(code, fraction_ready, ready_offset)
+        code.extend(b"\x41\xB8\x01\x00\x00\x00")  # fraction exists
+        skip_allzero = _emit_jmp(code)
+        allzero_offset = len(code)
+        _patch_rel32(code, all_zero, allzero_offset)
+        code.extend(b"\x45\x31\xC0")  # no fractional digits remain
+        trim_done = len(code)
+        _patch_rel32(code, skip_allzero, trim_done)
+        # Integer digits are written before the reserved decimal-point byte.
+        int_loop = len(code)
+        code.extend(b"\x31\xD2\xB9\x0A\x00\x00\x00\x48\xF7\xF1\x80\xC2\x30\x88\x17\x48\xFF\xCF\x48\x85\xC0")
+        int_more = _emit_jcc(code, 0x85)
+        _patch_rel32(code, int_more, int_loop)
+        # Insert the decimal point at the reserved gap, or set end to the
+        # integer's final digit when the fractional part is exactly zero.
+        code.extend(b"\x45\x85\xC0")
+        no_fraction = _emit_jcc(code, 0x84)
+        code.extend(b"\x41\xC6\x01\x2E")  # mov byte [r9],'.'
+        after_decimal = _emit_jmp(code)
+        no_fraction_offset = len(code)
+        _patch_rel32(code, no_fraction, no_fraction_offset)
+        code.extend(b"\x41\xC6\x01\x2E\x41\xC6\x41\x01\x30")  # '.0' for integral floats
+        code.extend(b"\x4D\x8D\x51\x01")  # lea r10,[r9+1]
+        _patch_rel32(code, after_decimal, len(code))
+        # Add the sign before the first digit.
+        code.extend(b"\x45\x85\xDB")
+        no_sign = _emit_jcc(code, 0x84)
+        code.extend(b"\xC6\x07\x2D\x48\xFF\xCF")
+        _patch_rel32(code, no_sign, len(code))
+        # Write digits plus CRLF.
+        code.extend(b"\x41\xC6\x42\x01\x0D\x41\xC6\x42\x02\x0A")
+        code.extend(b"\x48\x8D\x57\x01")  # rdx = first output byte
+        code.extend(b"\x4D\x89\xD0\x49\x29\xF8\x49\x83\xC0\x02")
+        next_rva = TEXT_RVA + len(code) + 7
+        code.extend(b"\x48\x8B\x0D" + i32(DATA_RVA + DATA_HANDLE_OFF - next_rva))
+        next_rva = TEXT_RVA + len(code) + 7
+        code.extend(b"\x4C\x8D\x0D" + i32(DATA_RVA + DATA_WRITTEN_OFF - next_rva))
+        code.extend(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+        next_rva = TEXT_RVA + len(code) + 6
+        code.extend(b"\xFF\x15" + i32(IAT_WriteFile - next_rva))
+
     def emit_return(info, expr=None):
         if expr is None: code.extend(b"\x31\xC0")
-        else: emit_expr(expr, info)
+        else: emit_as_type(expr, info, info["return"])
         if info["fn"].value[0] == "main":
             code.extend(b"\x89\xC1"); emit_call_iat(IAT_ExitProcess)
         else:
@@ -2421,15 +3002,20 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
             code.extend(b"\x48\x8D\x65\xF8\x5F\x5D\xC3")
 
     def emit_nodes(nodes, info):
+        if "loop_stack" not in info:
+            info["loop_stack"] = []
         for node in nodes:
             if node.kind == "declare":
-                _,name,expr=node.value; emit_expr(expr,info)
+                typ,name,expr=node.value; emit_as_type(expr,info,typ)
                 code.extend(b"\x48\x89\x85"+i32(-info["slots"][name]))
             elif node.kind == "assign":
                 target,expr=node.value
                 if target.kind == "name":
-                    emit_expr(expr,info)
+                    emit_as_type(expr,info,info["env"][target.value])
                     code.extend(b"\x48\x89\x85"+i32(-info["slots"][target.value]))
+                elif target.kind == "index":
+                    tag_node = QNode("literal", _list_tag(expr, info), line=node.line)
+                    emit_call_values("__Q_list_set", [target.children[1], tag_node, expr], info, receiver=target.children[0])
                 elif target.kind == "attribute":
                     recv=target.children[0]
                     if recv.kind == "name" and recv.value in class_meta:
@@ -2446,8 +3032,14 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
                 expr=node.value
                 if expr.kind == "call" and expr.value[0] == "print":
                     ptype = infer(expr.value[1][0], info["env"])
-                    emit_expr(expr.value[1][0],info)
+                    if ptype == "any":
+                        emit_expr(expr.value[1][0], info)
+                    else:
+                        emit_as_type(expr.value[1][0], info, ptype)
                     if ptype == "str": emit_print_str(); features.add("print-str")
+                    elif ptype == "bool": emit_print_bool(); features.add("print-bool")
+                    elif ptype == "float": emit_print_float(); features.add("print-float")
+                    elif ptype == "any": emit_print_any(); features.add("print-any")
                     else: _emit_print_i64(code); features.add("print-int")
                 elif expr.kind in ("call", "method_call"):
                     emit_expr(expr,info)
@@ -2463,13 +3055,53 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
                 features.add("if")
             elif node.kind == "while":
                 start=len(code); emit_expr(node.value,info); code.extend(b"\x48\x85\xC0")
-                end=_emit_jcc(code,0x84); emit_nodes(node.children[0],info)
-                back=_emit_jmp(code); _patch_rel32(code,back,start); _patch_rel32(code,end,len(code)); features.add("while")
+                end=_emit_jcc(code,0x84)
+                ctx={"breaks":[],"continues":[],"continue_target":start}
+                info["loop_stack"].append(ctx)
+                emit_nodes(node.children[0],info)
+                info["loop_stack"].pop()
+                for patch in ctx["continues"]: _patch_rel32(code,patch,start)
+                back=_emit_jmp(code); _patch_rel32(code,back,start)
+                loop_end=len(code); _patch_rel32(code,end,loop_end)
+                for patch in ctx["breaks"]: _patch_rel32(code,patch,loop_end)
+                features.add("while")
+            elif node.kind == "for":
+                variable, iterable = node.value
+                list_name=node._native_list_slot; index_name=node._native_index_slot; tag_name=node._native_tag_slot
+                emit_as_type(iterable,info,"list")
+                code.extend(b"\x48\x89\x85"+i32(-info["slots"][list_name]))
+                code.extend(b"\x48\xC7\x85"+i32(-info["slots"][index_name])+b"\x00\x00\x00\x00")
+                start=len(code)
+                list_ref=QNode("name",list_name,line=node.line)
+                index_ref=QNode("name",index_name,line=node.line)
+                emit_call_values("__Q_list_len",[],info,receiver=list_ref)
+                code.extend(b"\x48\x8B\x8D"+i32(-info["slots"][index_name]))
+                code.extend(b"\x48\x39\xC1")  # cmp rcx, rax
+                end=_emit_jcc(code,0x8D)  # jge end
+                emit_call_values("__Q_list_get",[index_ref],info,receiver=list_ref)
+                code.extend(b"\x48\x89\x85"+i32(-info["slots"][variable]))
+                code.extend(b"\x48\x89\x95"+i32(-info["slots"][tag_name]))
+                ctx={"breaks":[],"continues":[],"continue_target":None}
+                info["loop_stack"].append(ctx)
+                emit_nodes(node.children[0],info)
+                info["loop_stack"].pop()
+                increment=len(code)
+                for patch in ctx["continues"]: _patch_rel32(code,patch,increment)
+                code.extend(b"\x48\xFF\x85"+i32(-info["slots"][index_name]))
+                back=_emit_jmp(code); _patch_rel32(code,back,start)
+                loop_end=len(code); _patch_rel32(code,end,loop_end)
+                for patch in ctx["breaks"]: _patch_rel32(code,patch,loop_end)
+                features.update(("for-in","list"))
+            elif node.kind in ("break", "continue"):
+                if not info.get("loop_stack"):
+                    raise QCompileError(f"第 {node.line} 行：{node.kind} 只能用于循环内部")
+                patch=_emit_jmp(code)
+                info["loop_stack"][-1]["breaks" if node.kind == "break" else "continues"].append(patch)
 
     def has_print_call(nodes):
         for n in nodes:
             if n.kind == "expr" and n.value.kind == "call" and n.value.value[0] == "print": return True
-            if n.kind in ("if", "while"):
+            if n.kind in ("if", "while", "for"):
                 if has_print_call(n.children[0]): return True
                 if n.kind == "if" and len(n.children)>1:
                     o=n.children[1]
@@ -2564,6 +3196,272 @@ def _compile_native_functions(program, class_nodes=(), ffi_modules=(), wd_specs=
         _patch_rel32(code, equal, equal_offset)
         code.extend(b"\x31\xC0\xC3")             # xor eax, eax; ret
 
+    function_offsets["__Q_int_pow"] = len(code)
+    code.extend(b"\x48\xB8\x01\x00\x00\x00\x00\x00\x00\x00")
+    int_pow_loop = len(code)
+    code.extend(b"\x48\x85\xD2")
+    int_pow_done = _emit_jcc(code, 0x84)
+    code.extend(b"\xF6\xC2\x01")
+    int_pow_skip = _emit_jcc(code, 0x84)
+    code.extend(b"\x48\x0F\xAF\xC1")
+    _patch_rel32(code, int_pow_skip, len(code))
+    code.extend(b"\x48\x0F\xAF\xC9\x48\xD1\xEA")
+    int_pow_repeat = _emit_jmp(code)
+    _patch_rel32(code, int_pow_repeat, int_pow_loop)
+    _patch_rel32(code, int_pow_done, len(code))
+    code.extend(b"\xC3")
+
+    function_offsets["__Q_pow"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x40")
+    code.extend(b"\x48\x89\x4D\xF8\x48\x89\x55\xF0")
+    next_rva = TEXT_RVA + len(code) + 7
+    code.extend(b"\x48\x8D\x0D" + i32(string_rvas["msvcrt.dll"] - next_rva))
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_LoadLibraryA - next_rva))
+    code.extend(b"\x48\x89\x45\xE8")
+    code.extend(b"\x48\x8B\x4D\xE8")
+    next_rva = TEXT_RVA + len(code) + 7
+    code.extend(b"\x48\x8D\x15" + i32(string_rvas["pow"] - next_rva))
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_GetProcAddress - next_rva))
+    code.extend(b"\x48\x8B\x4D\xF8\x66\x48\x0F\x6E\xC1")
+    code.extend(b"\x48\x8B\x4D\xF0\x66\x48\x0F\x6E\xC9")
+    code.extend(b"\xFF\xD0\x66\x48\x0F\x7E\xC0")
+    code.extend(b"\x48\x83\xC4\x40\x5D\xC3")
+
+    function_offsets["__Q_floor"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x40")
+    code.extend(b"\x48\x89\x4D\xF8")
+    next_rva = TEXT_RVA + len(code) + 7
+    code.extend(b"\x48\x8D\x0D" + i32(string_rvas["msvcrt.dll"] - next_rva))
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_LoadLibraryA - next_rva))
+    code.extend(b"\x48\x89\x45\xE8\x48\x8B\x4D\xE8")
+    next_rva = TEXT_RVA + len(code) + 7
+    code.extend(b"\x48\x8D\x15" + i32(string_rvas["floor"] - next_rva))
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_GetProcAddress - next_rva))
+    code.extend(b"\x48\x8B\x4D\xF8\x66\x48\x0F\x6E\xC1\xFF\xD0\x66\x48\x0F\x7E\xC0")
+    code.extend(b"\x48\x83\xC4\x40\x5D\xC3")
+
+    # Heterogeneous native list runtime. A list header stores count/head/tail;
+    # each element is a separately allocated {tag, payload, next} node.
+    # This linked representation grows without a fixed element limit.
+    function_offsets["__Q_list_new"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x20")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_GetProcessHeap - next_rva))
+    code.extend(b"\x48\x89\xC1\xBA\x08\x00\x00\x00\x41\xB8\x18\x00\x00\x00")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_HeapAlloc - next_rva))
+    code.extend(b"\x48\x85\xC0")
+    alloc_failed = _emit_jcc(code, 0x84)
+    code.extend(b"\x48\xC7\x00\x00\x00\x00\x00")
+    code.extend(b"\x48\xC7\x40\x08\x00\x00\x00\x00")
+    code.extend(b"\x48\xC7\x40\x10\x00\x00\x00\x00")
+    done_new = _emit_jmp(code)
+    fail_new = len(code)
+    _patch_rel32(code, alloc_failed, fail_new)
+    code.extend(b"\x31\xC0")
+    _patch_rel32(code, done_new, len(code))
+    code.extend(b"\x48\x83\xC4\x20\x5D\xC3")
+
+    function_offsets["__Q_list_add"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x40")
+    code.extend(b"\x48\x89\x4D\xF8\x48\x89\x55\xF0\x4C\x89\x45\xE8")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_GetProcessHeap - next_rva))
+    code.extend(b"\x48\x89\xC1\xBA\x08\x00\x00\x00\x41\xB8\x18\x00\x00\x00")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_HeapAlloc - next_rva))
+    code.extend(b"\x48\x85\xC0")
+    add_failed = _emit_jcc(code, 0x84)
+    code.extend(b"\x48\x89\x45\xE0")
+    code.extend(b"\x48\x8B\x45\xF0\x48\x8B\x4D\xE0\x48\x89\x01")
+    code.extend(b"\x48\x8B\x45\xE8\x48\x89\x41\x08\x48\xC7\x41\x10\x00\x00\x00\x00")
+    code.extend(b"\x48\x8B\x4D\xF8\x48\x8B\x01\x48\x85\xC0")
+    empty_list = _emit_jcc(code, 0x84)
+    code.extend(b"\x48\x8B\x49\x10\x48\x8B\x45\xE0\x48\x89\x41\x10")
+    link_done = _emit_jmp(code)
+    empty_offset = len(code)
+    _patch_rel32(code, empty_list, empty_offset)
+    code.extend(b"\x48\x8B\x45\xE0\x48\x8B\x4D\xF8\x48\x89\x41\x08")
+    _patch_rel32(code, link_done, len(code))
+    code.extend(b"\x48\x8B\x45\xE0\x48\x8B\x4D\xF8\x48\x89\x41\x10\x48\xFF\x01\xB8\x01\x00\x00\x00")
+    add_done = _emit_jmp(code)
+    add_fail_offset = len(code)
+    _patch_rel32(code, add_failed, add_fail_offset)
+    code.extend(b"\x31\xC0")
+    _patch_rel32(code, add_done, len(code))
+    code.extend(b"\x48\x83\xC4\x40\x5D\xC3")
+
+    function_offsets["__Q_list_get"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x20")
+    code.extend(b"\x48\x8B\x01\x49\x89\xC0\x48\x85\xD2")
+    nonnegative_get = _emit_jcc(code, 0x89)
+    code.extend(b"\x4C\x01\xC2")
+    _patch_rel32(code, nonnegative_get, len(code))
+    code.extend(b"\x48\x85\xD2")
+    invalid_get_negative = _emit_jcc(code, 0x8C)
+    code.extend(b"\x4C\x39\xC2")
+    invalid_get_high = _emit_jcc(code, 0x83)
+    code.extend(b"\x4C\x8B\x49\x08")
+    get_loop = len(code)
+    code.extend(b"\x48\x85\xD2")
+    get_found = _emit_jcc(code, 0x84)
+    code.extend(b"\x4D\x8B\x49\x10\x48\xFF\xCA")
+    get_repeat = _emit_jmp(code)
+    _patch_rel32(code, get_repeat, get_loop)
+    found_get = len(code)
+    _patch_rel32(code, get_found, found_get)
+    code.extend(b"\x49\x8B\x41\x08\x49\x8B\x11\x48\x83\xC4\x20\x5D\xC3")
+    invalid_get = len(code)
+    _patch_rel32(code, invalid_get_negative, invalid_get)
+    _patch_rel32(code, invalid_get_high, invalid_get)
+    code.extend(b"\xB9\x01\x00\x00\x00")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_ExitProcess - next_rva))
+    code.extend(b"\x31\xC0\x31\xD2\x48\x83\xC4\x20\x5D\xC3")
+
+    function_offsets["__Q_list_set"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x40")
+    code.extend(b"\x4C\x89\x45\xF0\x4C\x89\x4D\xE8")
+    code.extend(b"\x48\x8B\x01\x49\x89\xC2\x48\x85\xD2")
+    set_nonnegative = _emit_jcc(code, 0x89)
+    code.extend(b"\x4C\x01\xD2")
+    _patch_rel32(code, set_nonnegative, len(code))
+    code.extend(b"\x48\x85\xD2")
+    set_invalid_negative = _emit_jcc(code, 0x8C)
+    code.extend(b"\x4C\x39\xD2")
+    set_invalid_high = _emit_jcc(code, 0x83)
+    code.extend(b"\x4C\x8B\x59\x08")
+    set_loop = len(code)
+    code.extend(b"\x48\x85\xD2")
+    set_found = _emit_jcc(code, 0x84)
+    code.extend(b"\x4D\x8B\x5B\x10\x48\xFF\xCA")
+    set_repeat = _emit_jmp(code)
+    _patch_rel32(code, set_repeat, set_loop)
+    found_set = len(code)
+    _patch_rel32(code, set_found, found_set)
+    code.extend(b"\x48\x8B\x45\xF0\x49\x89\x03\x48\x8B\x45\xE8\x49\x89\x43\x08")
+    code.extend(b"\xB8\x01\x00\x00\x00")
+    set_done = _emit_jmp(code)
+    invalid_set = len(code)
+    _patch_rel32(code, set_invalid_negative, invalid_set)
+    _patch_rel32(code, set_invalid_high, invalid_set)
+    code.extend(b"\xB9\x01\x00\x00\x00")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_ExitProcess - next_rva))
+    code.extend(b"\x31\xC0")
+    _patch_rel32(code, set_done, len(code))
+    code.extend(b"\x48\x83\xC4\x40\x5D\xC3")
+
+    # Remove the first node matching both runtime tag and payload.
+    # Signature: rcx=list, rdx=tag, r8=payload; returns bool in rax.
+    function_offsets["__Q_list_remove"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x30")
+    code.extend(b"\x48\x89\x4D\xF8\x48\x89\x55\xF0\x4C\x89\x45\xE8")
+    code.extend(b"\x48\x8B\x41\x08\x48\x89\x45\xD8\x48\xC7\x45\xE0\x00\x00\x00\x00")
+    remove_loop = len(code)
+    code.extend(b"\x48\x8B\x45\xD8\x48\x85\xC0")
+    remove_not_found = _emit_jcc(code, 0x84)
+    code.extend(b"\x48\x8B\x10\x48\x3B\x55\xF0")
+    remove_next_tag = _emit_jcc(code, 0x85)
+    # Strings compare by UTF-8 content, not by pointer identity.
+    code.extend(b"\x48\x83\x7D\xF0\x04")  # cmp qword [rbp-16], 4 (str tag)
+    non_string_value = _emit_jcc(code, 0x85)
+    code.extend(b"\x48\x8B\x45\xD8\x48\x8B\x48\x08\x48\x8B\x55\xE8")
+    # Use the same deferred rel32 patch mechanism as normal generated calls.
+    # The old hand-written displacement mixed a text-relative function offset
+    # with an absolute RVA and jumped 0x1000 bytes before the .text section.
+    code.append(0xE8)
+    patches.append((len(code), "__Q_str_cmp"))
+    code.extend(b"\x00\x00\x00\x00")
+    code.extend(b"\x48\x85\xC0")
+    remove_string_mismatch = _emit_jcc(code, 0x85)
+    string_matched = _emit_jmp(code)
+    non_string_offset = len(code)
+    _patch_rel32(code, non_string_value, non_string_offset)
+    code.extend(b"\x48\x8B\x48\x08\x48\x3B\x4D\xE8")
+    remove_next_value = _emit_jcc(code, 0x85)
+    matched_offset = len(code)
+    _patch_rel32(code, string_matched, matched_offset)
+    # Unlink current from the head or its predecessor.
+    code.extend(b"\x48\x8B\x45\xD8\x48\x8B\x40\x10\x48\x8B\x4D\xE0\x48\x85\xC9")
+    remove_has_prev = _emit_jcc(code, 0x85)
+    code.extend(b"\x48\x8B\x4D\xF8\x48\x89\x41\x08")
+    remove_head_done = _emit_jmp(code)
+    _patch_rel32(code, remove_has_prev, len(code))
+    code.extend(b"\x48\x89\x41\x10")  # prev->next = current->next
+    _patch_rel32(code, remove_head_done, len(code))
+    # Keep tail consistent when deleting the final node.
+    code.extend(b"\x48\x8B\x4D\xF8\x48\x8B\x41\x10\x48\x3B\x45\xD8")
+    remove_tail_skip = _emit_jcc(code, 0x85)
+    code.extend(b"\x48\x8B\x4D\xF8\x48\x8B\x55\xE0\x48\x89\x51\x10")
+    _patch_rel32(code, remove_tail_skip, len(code))
+    code.extend(b"\x48\x8B\x4D\xF8\x48\xFF\x09\xB8\x01\x00\x00\x00")
+    remove_success = _emit_jmp(code)
+    # Not a match: advance to the next node.
+    remove_advance = len(code)
+    _patch_rel32(code, remove_next_tag, remove_advance)
+    _patch_rel32(code, remove_next_value, remove_advance)
+    _patch_rel32(code, remove_string_mismatch, remove_advance)
+    code.extend(b"\x48\x8B\x45\xD8\x48\x89\x45\xE0\x48\x8B\x40\x10\x48\x89\x45\xD8")
+    remove_repeat = _emit_jmp(code)
+    _patch_rel32(code, remove_repeat, remove_loop)
+    # No matching element.
+    _patch_rel32(code, remove_not_found, len(code))
+    code.extend(b"\x31\xC0")
+    _patch_rel32(code, remove_success, len(code))
+    code.extend(b"\x48\x83\xC4\x30\x5D\xC3")
+
+    # list length: header[0] stores the current element count.
+    function_offsets["__Q_list_len"] = len(code)
+    code.extend(b"\x48\x8B\x01\xC3")
+
+    # Clear the visible list. Element nodes remain process-heap allocations,
+    # matching the current process-lifetime allocation policy.
+    function_offsets["__Q_list_clear"] = len(code)
+    code.extend(b"\x48\xC7\x01\x00\x00\x00\x00")
+    code.extend(b"\x48\xC7\x41\x08\x00\x00\x00\x00")
+    code.extend(b"\x48\xC7\x41\x10\x00\x00\x00\x00")
+    code.extend(b"\x31\xC0\xC3")
+
+    # Pop the final node from the singly-linked list. RAX returns its payload;
+    # RDX returns its runtime tag so print(any) can preserve heterogeneous data.
+    function_offsets["__Q_list_pop"] = len(code)
+    code.extend(b"\x55\x48\x89\xE5\x48\x83\xEC\x20")
+    code.extend(b"\x48\x89\x4D\xF8\x48\x8B\x01\x48\x85\xC0")
+    pop_empty = _emit_jcc(code, 0x84)
+    code.extend(b"\x4C\x8B\x49\x08\x45\x31\xC0")
+    pop_loop = len(code)
+    code.extend(b"\x49\x8B\x41\x10\x48\x85\xC0")
+    pop_last = _emit_jcc(code, 0x84)
+    code.extend(b"\x4D\x89\xC8\x49\x89\xC1")
+    pop_repeat = _emit_jmp(code)
+    _patch_rel32(code, pop_repeat, pop_loop)
+    pop_last_offset = len(code)
+    _patch_rel32(code, pop_last, pop_last_offset)
+    code.extend(b"\x49\x8B\x41\x08\x49\x8B\x11\x4D\x85\xC0")
+    pop_has_prev = _emit_jcc(code, 0x85)
+    code.extend(b"\x48\x8B\x4D\xF8\x48\xC7\x41\x08\x00\x00\x00\x00")
+    pop_update_tail = _emit_jmp(code)
+    pop_prev_offset = len(code)
+    _patch_rel32(code, pop_has_prev, pop_prev_offset)
+    code.extend(b"\x49\xC7\x40\x10\x00\x00\x00\x00")
+    pop_tail_done = len(code)
+    _patch_rel32(code, pop_update_tail, pop_tail_done)
+    code.extend(b"\x48\x8B\x4D\xF8\x4C\x89\x41\x10\x48\xFF\x09")
+    pop_epilogue = _emit_jmp(code)
+    pop_empty_offset = len(code)
+    _patch_rel32(code, pop_empty, pop_empty_offset)
+    code.extend(b"\xB9\x01\x00\x00\x00")
+    next_rva = TEXT_RVA + len(code) + 6
+    code.extend(b"\xFF\x15" + i32(IAT_ExitProcess - next_rva))
+    code.extend(b"\x31\xC0\x31\xD2")
+    _patch_rel32(code, pop_epilogue, len(code))
+    code.extend(b"\x48\x83\xC4\x20\x5D\xC3")
+
     for disp_pos, name in patches:
         if name not in function_offsets: raise QCompileError(f"未知函数 {name!r}")
         struct.pack_into("<i", code, disp_pos, function_offsets[name] - (disp_pos + 4))
@@ -2620,7 +3518,9 @@ def compile_ast(program, output="output.exe", *, target="windows-x86_64-pe", win
                     rewrite_wd_calls(stmt.value[0]); rewrite_wd_calls(stmt.value[1])
                 elif stmt.kind in ("expr", "return", "if", "while"):
                     rewrite_wd_calls(stmt.value)
-                if stmt.kind in ("if", "while"):
+                elif stmt.kind == "for":
+                    rewrite_wd_calls(stmt.value[1])
+                if stmt.kind in ("if", "while", "for"):
                     rewrite_wd_nodes(stmt.children[0])
                     if stmt.kind == "if" and len(stmt.children) > 1:
                         other = stmt.children[1]
@@ -2640,6 +3540,30 @@ def compile_ast(program, output="output.exe", *, target="windows-x86_64-pe", win
         names = ", ".join(unresolved)
         raise QCompileError(f"原生编译未展开源码模块：{names}；请通过 compile_source/compile_q_file 编译，以启用 .qu 模块链接。")
     native_program = [n for n in program if n.kind not in ("import", "wdimport")]
+    # Module-scope scalar declarations are initialized in main's frame for now.
+    # This preserves the common global-declaration pattern inside main while
+    # keeping the generated executable self-contained. Cross-function globals
+    # will be moved to static storage in a later runtime pass.
+    entry = next((n for n in native_program if n.kind == "function" and n.value[0] == "main"), None)
+    module_decls = [n for n in native_program if n.kind == "declare"]
+    unsupported_top = [n for n in native_program if n.kind not in ("function", "class", "declare", "global")]
+    if module_decls and entry is not None and not unsupported_top:
+        def strip_global_nodes(nodes):
+            kept = []
+            for item in nodes:
+                if item.kind == "global":
+                    continue
+                if item.kind in ("if", "while", "for"):
+                    item.children[0] = strip_global_nodes(item.children[0])
+                    if item.kind == "if" and len(item.children) > 1:
+                        other = item.children[1]
+                        item.children[1] = strip_global_nodes(other if isinstance(other, list) else [other])
+                kept.append(item)
+            return kept
+        for fn in (n for n in native_program if n.kind == "function"):
+            fn.children[0] = strip_global_nodes(fn.children[0])
+        entry.children[0] = list(module_decls) + entry.children[0]
+        native_program = [n for n in native_program if n not in module_decls and n.kind != "global"]
     def expr_uses_string(expr):
         if expr is None: return False
         if expr.kind == "literal" and isinstance(expr.value,str): return True
@@ -2655,16 +3579,73 @@ def compile_ast(program, output="output.exe", *, target="windows-x86_64-pe", win
             if n.kind == "assign" and expr_uses_string(n.value[1]): return True
             if n.kind == "expr" and expr_uses_string(n.value): return True
             if n.kind == "return" and expr_uses_string(n.value): return True
-            if n.kind in ("if", "while"):
-                if expr_uses_string(n.value) or uses_string_native(n.children[0]): return True
+            if n.kind in ("if", "while", "for"):
+                test_expr = n.value[1] if n.kind == "for" else n.value
+                if expr_uses_string(test_expr) or uses_string_native(n.children[0]): return True
                 if n.kind == "if" and len(n.children)>1:
                     o=n.children[1]
                     if uses_string_native(o if isinstance(o,list) else [o]): return True
         return False
     native_strings = any(n.kind == "function" and (n.value[4] == "str" or any(p[0] == "str" for p in n.value[1]) or uses_string_native(n.children[0])) for n in native_program)
     class_nodes = [n for n in native_program if n.kind == "class"]
-    only_native_decls = all(n.kind in ("function", "class", "import", "wdimport") for n in program)
-    if only_native_decls and (len(native_program) > 1 or native_strings or class_nodes or ffi_modules):
+    native_lists = any(pt == "list" for fn in (n for n in native_program if n.kind == "function") for pt, _pn in fn.value[1]) or any(fn.value[4] == "list" for fn in (n for n in native_program if n.kind == "function"))
+    native_floats = False
+    native_extended_ops = False
+    def expr_uses_extended(expr):
+        if expr is None: return False
+        if expr.kind == "binary" and expr.value in ("**", "//", "%"): return True
+        if expr.kind == "call" and any(expr_uses_extended(a) for a in expr.value[1]): return True
+        if expr.kind == "method_call" and any(expr_uses_extended(a) for a in expr.value): return True
+        return any(expr_uses_extended(c) for c in (expr.children or []))
+    def expr_uses_list(expr):
+        if expr is None: return False
+        if expr.kind == "list": return True
+        if expr.kind == "call" and any(expr_uses_list(a) for a in expr.value[1]): return True
+        if expr.kind == "method_call" and any(expr_uses_list(a) for a in expr.value): return True
+        return any(expr_uses_list(c) for c in (expr.children or []))
+    def expr_uses_float(expr):
+        if expr is None: return False
+        if expr.kind == "literal" and isinstance(expr.value, float): return True
+        if expr.kind == "call" and any(expr_uses_float(a) for a in expr.value[1]): return True
+        if expr.kind == "method_call" and any(expr_uses_float(a) for a in expr.value): return True
+        return any(expr_uses_float(c) for c in (expr.children or []))
+    def scan_advanced_types(nodes):
+        nonlocal native_lists, native_floats, native_extended_ops
+        for stmt in nodes:
+            if stmt.kind == "declare":
+                native_lists |= stmt.value[0] == "list"
+                native_floats |= stmt.value[0] == "float" or expr_uses_float(stmt.value[2])
+                native_extended_ops |= expr_uses_extended(stmt.value[2])
+                native_lists |= expr_uses_list(stmt.value[2])
+            elif stmt.kind == "assign":
+                native_floats |= expr_uses_float(stmt.value[1])
+                native_extended_ops |= expr_uses_extended(stmt.value[1])
+                native_lists |= expr_uses_list(stmt.value[0]) or expr_uses_list(stmt.value[1])
+            elif stmt.kind == "return":
+                native_floats |= expr_uses_float(stmt.value)
+                native_extended_ops |= expr_uses_extended(stmt.value)
+                native_lists |= expr_uses_list(stmt.value)
+            elif stmt.kind == "expr":
+                native_floats |= expr_uses_float(stmt.value)
+                native_extended_ops |= expr_uses_extended(stmt.value)
+                native_lists |= expr_uses_list(stmt.value)
+            if stmt.kind in ("if", "while", "for"):
+                test_expr = stmt.value[1] if stmt.kind == "for" else stmt.value
+                native_floats |= expr_uses_float(test_expr)
+                native_extended_ops |= expr_uses_extended(test_expr)
+                native_lists |= expr_uses_list(test_expr) or stmt.kind == "for"
+                scan_advanced_types(stmt.children[0])
+                if stmt.kind == "if" and len(stmt.children) > 1:
+                    other = stmt.children[1]
+                    scan_advanced_types(other if isinstance(other, list) else [other])
+    for fn in (n for n in native_program if n.kind == "function"):
+        native_floats |= fn.value[4] == "float" or any(p[0] == "float" for p in fn.value[1])
+        scan_advanced_types(fn.children[0])
+    only_native_decls = all(n.kind in ("function", "class", "import", "wdimport") for n in program) or (
+        bool(module_decls) and entry is not None and not unsupported_top
+        and all(n.kind in ("function", "class", "import", "wdimport", "declare") for n in program)
+    )
+    if only_native_decls and (len(native_program) > 1 or native_strings or class_nodes or ffi_modules or native_lists or native_floats or native_extended_ops):
         # PE entry point is TEXT_RVA (the first emitted instruction).  Linked
         # standard-library functions are prepended to the user's AST, so without
         # reordering the loader would enter the first library helper instead of
@@ -2776,7 +3757,9 @@ def _link_source_modules(program, *, filename="<memory>", library_dirs=None):
                 rewrite_expr(stmt.value[1], module_name, function_map, ffi_map, defaults, dependency_maps)
             elif stmt.kind in ("expr", "return", "if", "while"):
                 rewrite_expr(stmt.value, module_name, function_map, ffi_map, defaults, dependency_maps)
-            if stmt.kind in ("if", "while"):
+            elif stmt.kind == "for":
+                rewrite_expr(stmt.value[1], module_name, function_map, ffi_map, defaults, dependency_maps)
+            if stmt.kind in ("if", "while", "for"):
                 rewrite_nodes(stmt.children[0], module_name, function_map, ffi_map, defaults, dependency_maps)
                 if stmt.kind == "if" and len(stmt.children) > 1:
                     other = stmt.children[1]
@@ -2819,7 +3802,7 @@ def _link_source_modules(program, *, filename="<memory>", library_dirs=None):
                     scan_dependency_calls(statement_node.value[0]); scan_dependency_calls(statement_node.value[1])
                 elif statement_node.kind in ("expr", "return", "if", "while"):
                     scan_dependency_calls(statement_node.value)
-                if statement_node.kind in ("if", "while"):
+                if statement_node.kind in ("if", "while", "for"):
                     scan_dependency_statements(statement_node.children[0])
                     if statement_node.kind == "if" and len(statement_node.children) > 1:
                         other = statement_node.children[1]
@@ -2971,8 +3954,12 @@ def _link_source_modules(program, *, filename="<memory>", library_dirs=None):
             if stmt.kind == "declare": find_application_module_calls(stmt.value[2])
             elif stmt.kind == "assign":
                 find_application_module_calls(stmt.value[0]); find_application_module_calls(stmt.value[1])
-            else: find_application_module_calls(stmt.value)
-            if stmt.kind in ("if", "while"):
+            elif stmt.kind in ("expr", "return", "if", "while"):
+                find_application_module_calls(stmt.value)
+            elif stmt.kind == "for":
+                find_application_module_calls(stmt.value[1])
+            # global carries a list of names, not an expression AST.
+            if stmt.kind in ("if", "while", "for"):
                 scan_application_statements(stmt.children[0])
                 if stmt.kind == "if" and len(stmt.children) > 1:
                     other = stmt.children[1]

@@ -67,4 +67,677 @@ func qide_num_text(int value) -> str {
 }
 
 func qide_tab_log(str message) -> void {
-    int log_handle = file.open("qide_tab_d缑
+    int log_handle = file.open("qide_tab_debug.log", "a")
+    if log_handle != 0 {
+        file.write(log_handle, message + "\r\n")
+        file.close(log_handle)
+    }
+}
+
+func qide_open_log(str message) -> void {
+    int log_handle = file.open("qide_open_debug.log", "a")
+    if log_handle != 0 {
+        file.write(log_handle, message + "\r\n")
+        file.close(log_handle)
+    }
+}
+
+func qide_read_file(str path) -> str {
+    # Read in binary mode so Windows CRLF pairs are preserved for the Win32 EDIT control.
+    # Text-mode reads may translate CRLF to LF, which the multiline EDIT control
+    # does not interpret as a paragraph break.
+    int handle = file.open(path, "rb")
+    if handle == 0 { return "" }
+    # Read through the byte-buffer API. On the native Windows module,
+    # file.read() is not the text-conversion path; read_bytes() returns a
+    # buffer handle which must be converted with buffer_text().
+    int data_buffer = file.read_bytes(handle, -1)
+    str content = ""
+    if data_buffer != 0 {
+        content = file.buffer_text(data_buffer)
+        file.buffer_free(data_buffer)
+    }
+    file.close(handle)
+    return content
+}
+
+func qide_write_file(str path, str content) -> bool {
+    int handle = file.open(path, "w")
+    if handle == 0 { return False }
+    int written = file.write(handle, content)
+    file.close(handle)
+    return written >= 0
+}
+
+func qide_set_output(str message) -> void {
+    gui.set_text(QIDEState.output, message)
+}
+
+func qide_open() -> void {
+    qide_open_log("open: begin")
+    qide_set_output("正在打开 Windows 文件选择窗口……")
+    str path = gui.open_file_dialog(QIDEState.window)
+    qide_open_log("open: dialog returned")
+    int path_length = gui.string_length(path)
+    qide_open_log("open: path length checked")
+    if path_length == 0 {
+        int dialog_error = gui.open_file_dialog_error()
+        if dialog_error == 0 {
+            qide_set_output("已取消打开文件。")
+            qide_open_log("open: cancelled")
+        } else {
+            qide_set_output("Windows 文件选择窗口打开失败。CommDlgExtendedError 非零。")
+            qide_open_log("open: dialog error")
+        }
+        gui.focus(QIDEState.editor)
+        return
+    }
+    qide_open_log("open: before path edit SetWindowText")
+    gui.set_text(QIDEState.path_edit, path)
+    qide_open_log("open: after path edit SetWindowText")
+    str content = qide_read_file(path)
+    qide_open_log("open: after file.read")
+    qide_open_log("open: content length=" + qide_num_text(gui.string_length(content)))
+    qide_open_log("open: before editor SetWindowText")
+    gui.set_text(QIDEState.editor, content)
+    qide_open_log("open: after editor SetWindowText")
+    bool highlight_ok = gui.rich_highlight(QIDEState.editor)
+    qide_tab_log("highlight: open result=" + qide_bool_text(highlight_ok) + " text_length=" + qide_num_text(gui.string_length(content)) + " func_color=" + qide_num_text(gui.rich_debug_func_color(QIDEState.editor)))
+    QIDEState.current_path = path
+    qide_open_log("open: complete")
+    qide_set_output("已读取：" + path)
+}
+
+func qide_save() -> bool {
+    str path = gui.get_text(QIDEState.path_edit)
+    if gui.string_length(path) == 0 {
+        path = gui.save_file_dialog(QIDEState.window)
+        if gui.string_length(path) == 0 {
+            int dialog_error = gui.save_file_dialog_error()
+            if dialog_error == 0 {
+                qide_set_output("已取消保存。")
+            } else {
+                qide_set_output("Windows 保存文件窗口打开失败。CommDlgExtendedError 非零。")
+            }
+            gui.focus(QIDEState.editor)
+            return False
+        }
+        gui.set_text(QIDEState.path_edit, path)
+    }
+    bool ok = qide_write_file(path, gui.get_text(QIDEState.editor))
+    if ok {
+        QIDEState.current_path = path
+        qide_set_output("保存成功：" + path)
+    } else {
+        qide_set_output("保存失败：" + path)
+    }
+    return ok
+}
+
+func qide_read_capture(str path) -> str {
+    int handle = file.open(path, "r")
+    if handle == 0 { return "" }
+    str value = file.read(handle, -1)
+    file.close(handle)
+    return value
+}
+
+func qide_run(bool compile_mode) -> void {
+    if not qide_save() { return }
+    str config_path = os.join(os.executable_dir(), "config.ini")
+    str interpreter = ini.get(config_path, "ide", "interpreter", "qunorene.exe")
+    if not os.isabs(interpreter) { interpreter = os.join(os.executable_dir(), interpreter) }
+    str path = gui.get_text(QIDEState.path_edit)
+    str cwd = os.getcwd()
+    str command = "\"" + interpreter + "\" "
+    if compile_mode {
+        command = command + "-c \"" + path + "\" -out \"qide_output.exe\""
+    } else {
+        command = command + "\"" + path + "\""
+    }
+    str stdout_path = os.join(cwd, "qide_stdout.txt")
+    str stderr_path = os.join(cwd, "qide_stderr.txt")
+    int process = sys.start_capture(command, cwd, stdout_path, stderr_path)
+    if process == 0 {
+        qide_set_output("无法启动 Qunorene。请检查 config.ini 中的 interpreter 路径。")
+        return
+    }
+    qide_set_output("正在运行，请稍候……")
+    bool completed = sys.wait(process, -1)
+    int code = sys.exit_code(process)
+    sys.close_process(process)
+    str stdout_text = qide_read_capture(stdout_path)
+    str stderr_text = qide_read_capture(stderr_path)
+    str result = stdout_text
+    result = result + "\r\n[stderr]\r\n" + stderr_text
+    if not completed { result = "等待子进程失败。\r\n" + result }
+    if compile_mode and code == 0 { result = result + "\r\n编译目标：qide_output.exe" }
+    qide_set_output(result)
+}
+
+func qide_hide_completion() -> void {
+    gui.list_show(QIDEState.completion, False)
+    QIDEState.completion_visible = 0
+    gui.focus(QIDEState.editor)
+}
+
+func qide_filter_completion() -> bool {
+    qide_tab_log("filter: before rich_word_prefix")
+    str prefix = gui.rich_word_prefix(QIDEState.editor)
+    str module_name = gui.rich_module_qualifier(QIDEState.editor)
+    qide_tab_log("filter: after rich_word_prefix prefix=[" + prefix + "] module=[" + module_name + "]")
+    int previous = QIDEState.completion_selected
+    qide_tab_log("filter: before list_reset")
+    int reset_result = gui.list_reset(QIDEState.completion)
+    qide_tab_log("filter: after list_reset result=" + qide_num_text(reset_result))
+    int count = 0
+    int module_total = 0
+    if module_name != "" {
+        module_total = ide_completion.module_object_count(module_name)
+    }
+    str candidate = ""
+    int added = 0
+    int total = 0
+    int i = 0
+    if module_total > 0 {
+        QIDEState.completion_module = module_name
+        qide_tab_log("filter: module objects=" + qide_num_text(module_total))
+        while i < module_total {
+            candidate = ide_completion.module_object(module_name, i)
+            if gui.string_starts_with(candidate, prefix) {
+                added = gui.list_add(QIDEState.completion, candidate)
+                if added >= 0 {
+                    gui.list_set_data(QIDEState.completion, added, 0 - i - 1)
+                    count = count + 1
+                }
+            }
+            i = i + 1
+        }
+    } else {
+        QIDEState.completion_module = ""
+        if gui.string_length(prefix) == 0 {
+            total = ide_completion.keyword_count()
+        } else {
+            total = ide_completion.language_count()
+        }
+        qide_tab_log("filter: language candidate count=" + qide_num_text(total))
+        while i < total {
+            candidate = ide_completion.candidate(i)
+            if i == 0 or i == 10 or i == 20 or i == 30 or i == 40 {
+                qide_tab_log("filter: candidate index=" + qide_num_text(i) + " value=[" + candidate + "]")
+            }
+            if gui.string_starts_with(candidate, prefix) {
+                added = gui.list_add(QIDEState.completion, candidate)
+                if added >= 0 {
+                    gui.list_set_data(QIDEState.completion, added, i)
+                    count = count + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    qide_tab_log("filter: loop complete matches=" + qide_num_text(count))
+    QIDEState.completion_count = count
+    if count <= 0 {
+        QIDEState.completion_selected = 0
+        if QIDEState.completion_visible != 0 { qide_hide_completion() }
+        return False
+    }
+    if previous >= count { previous = count - 1 }
+    if previous < 0 { previous = 0 }
+    QIDEState.completion_selected = previous
+    gui.list_select(QIDEState.completion, previous)
+    gui.list_set_top(QIDEState.completion, 0)
+    if QIDEState.completion_visible != 0 { gui.redraw(QIDEState.completion) }
+    return True
+}
+
+func qide_show_completion() -> void {
+    qide_tab_log("show: before filter")
+    bool filter_ok = qide_filter_completion()
+    qide_tab_log("show: after filter result=" + qide_bool_text(filter_ok) + " count=" + qide_num_text(QIDEState.completion_count))
+    qide_tab_log("show: enter count=" + qide_num_text(QIDEState.completion_count) + " visible=" + qide_num_text(QIDEState.completion_visible))
+    if QIDEState.completion_count <= 0 {
+        qide_tab_log("show: abort empty candidates")
+        return
+    }
+    # Never create/re-show a second popup session while one is already active.
+    if QIDEState.completion_visible != 0 {
+        qide_tab_log("show: popup already active; move down")
+        qide_move_completion(1)
+        return
+    }
+    QIDEState.completion_selected = 0
+    qide_tab_log("show: before rich_caret_x")
+    int caret_x = gui.rich_caret_x(QIDEState.editor)
+    qide_tab_log("show: after rich_caret_x value=" + qide_num_text(caret_x))
+    qide_tab_log("show: before rich_caret_y")
+    int caret_y = gui.rich_caret_y(QIDEState.editor)
+    qide_tab_log("show: after rich_caret_y value=" + qide_num_text(caret_y))
+    int x = 16 + caret_x
+    int y = 52 + caret_y + 20
+    # Prefer the right side of the caret; flip to the left near the editor edge.
+    int flip_x = 16 + QIDEState.editor_width - 320
+    if x > flip_x {
+        x = x - 320
+    }
+    if x < 16 { x = 16 }
+    int max_y = QIDEState.window_client_height - 8 - 204
+    if y > max_y { y = max_y }
+    if y < 52 { y = 52 }
+    qide_tab_log("show: before set_position")
+    bool positioned = gui.set_position(QIDEState.completion, x, y)
+    qide_tab_log("show: after set_position result=" + qide_bool_text(positioned))
+    qide_tab_log("show: before resize")
+    bool resized = gui.resize(QIDEState.completion, 320, 204)
+    qide_tab_log("show: after resize result=" + qide_bool_text(resized))
+    qide_tab_log("show: before list_item_height")
+    int item_height_result = gui.list_item_height(QIDEState.completion, 20)
+    qide_tab_log("show: after list_item_height result=" + qide_num_text(item_height_result))
+    qide_tab_log("show: before bring_to_front")
+    bool raised = gui.bring_to_front(QIDEState.completion)
+    qide_tab_log("show: after bring_to_front result=" + qide_bool_text(raised))
+    qide_tab_log("show: before list_show")
+    bool shown = gui.list_show(QIDEState.completion, True)
+    qide_tab_log("show: after list_show result=" + qide_bool_text(shown))
+    # Commit popup state immediately. The previous diagnostic build only set
+    # this flag after several additional list messages; if one of those calls
+    # failed, every subsequent key was treated as if the popup were closed.
+    if shown { QIDEState.completion_visible = 1 }
+    qide_tab_log("show: popup state committed=" + qide_num_text(QIDEState.completion_visible))
+    # Select only after the control is visible, then force another synchronous
+    # paint so the first visible frame includes both text and selection state.
+    qide_tab_log("show: before initial list_select")
+    int selected_result = gui.list_select(QIDEState.completion, 0)
+    qide_tab_log("show: after initial list_select result=" + qide_num_text(selected_result))
+    int top_result = gui.list_set_top(QIDEState.completion, 0)
+    qide_tab_log("show: after list_set_top result=" + qide_num_text(top_result))
+    bool redrawn = gui.redraw(QIDEState.completion)
+    qide_tab_log("show: after redraw")
+    int actual_items = gui.send_message(QIDEState.completion, 0x018B, 0, 0)
+    qide_tab_log("show: after LB_GETCOUNT items=" + qide_num_text(actual_items))
+    qide_tab_log("show: x=" + qide_num_text(x) + " y=" + qide_num_text(y) + " items=" + qide_num_text(actual_items) + " select=" + qide_num_text(selected_result) + " top=" + qide_num_text(top_result) + " redraw=" + qide_bool_text(redrawn) + " visible=" + qide_num_text(QIDEState.completion_visible))
+    str shown_text = "false"
+    str raised_text = "false"
+    if shown { shown_text = "true" }
+    if raised { raised_text = "true" }
+    qide_tab_log("show: visible_now=" + shown_text + " zorder_success=" + raised_text)
+    # WM_CHAR is already being handled by the editor; ShowWindow does not take
+    # focus, so avoid an unnecessary SetFocus round-trip during first paint.
+    qide_tab_log("show: exit visible=" + qide_num_text(QIDEState.completion_visible))
+}
+
+func qide_move_completion(int delta) -> void {
+    if QIDEState.completion_visible == 0 { return }
+    int next = QIDEState.completion_selected + delta
+    if next < 0 { next = 0 }
+    if next >= QIDEState.completion_count { next = QIDEState.completion_count - 1 }
+    QIDEState.completion_selected = next
+    gui.list_select(QIDEState.completion, next)
+    int top = 0
+    if next >= 10 { top = next - 9 }
+    gui.list_set_top(QIDEState.completion, top)
+}
+
+func qide_insert_candidate() -> void {
+    if QIDEState.completion_visible == 0 { return }
+    int index = gui.list_selection(QIDEState.completion)
+    if index < 0 { index = QIDEState.completion_selected }
+    if index < 0 or index >= QIDEState.completion_count {
+        qide_hide_completion()
+        return
+    }
+    int original_index = gui.list_get_data(QIDEState.completion, index)
+    str value = ""
+    if original_index >= 0 {
+        if original_index >= ide_completion.count() {
+            qide_hide_completion()
+            return
+        }
+        value = ide_completion.candidate(original_index)
+    } else {
+        int object_index = 0 - original_index - 1
+        int object_count = ide_completion.module_object_count(QIDEState.completion_module)
+        if object_index < 0 or object_index >= object_count or QIDEState.completion_module == "" {
+            qide_hide_completion()
+            return
+        }
+        value = ide_completion.module_object(QIDEState.completion_module, object_index)
+    }
+    gui.rich_select_word_prefix(QIDEState.editor)
+    # Enter is accepted from WM_KEYDOWN; consume the translated WM_CHAR next.
+    QIDEState.suppress_return_char = 1
+    gui.insert_or_replace_selection(QIDEState.editor, value)
+    # EM_REPLACESEL is programmatic and does not generate WM_CHAR, so refresh
+    # highlighting explicitly after accepting a completion candidate.
+    bool highlight_ok = gui.rich_highlight_line(QIDEState.editor, False)
+    if not highlight_ok {
+        qide_tab_log("highlight: candidate refresh failed")
+    }
+    qide_hide_completion()
+}
+
+func qide_is_complete_highlight_word(str value) -> bool {
+    if value == "func" or value == "class" or value == "static" or value == "override" { return True }
+    if value == "if" or value == "elif" or value == "else" or value == "while" or value == "return" { return True }
+    if value == "import" or value == "global" or value == "True" or value == "False" { return True }
+    if value == "and" or value == "or" or value == "not" { return True }
+    if value == "int" or value == "str" or value == "bool" or value == "void" { return True }
+    return False
+}
+
+func qide_editor_proc(int hwnd, int message, int wparam, int lparam) -> int {
+    str live_prefix = ""
+    # Clicking back into the editor dismisses the completion popup.
+    if message == 0x201 and QIDEState.completion_visible != 0 {
+        qide_hide_completion()
+    }
+    if message == 0x87 {
+        qide_tab_log("MSG: WM_GETDLGCODE wparam=" + qide_num_text(wparam))
+        gui.set_previous_proc(QIDEState.editor_proc)
+        int requested = gui.call_previous_proc(hwnd, message, wparam, lparam)
+        if requested % 2 == 0 { requested = requested + 1 }
+        if (requested / 2) % 2 == 0 { requested = requested + 2 }
+        if (requested / 4) % 2 == 0 { requested = requested + 4 }
+        qide_tab_log("GETDLGCODE: result=" + qide_num_text(requested))
+        return requested
+    }
+    if message == 0x102 {
+        qide_tab_log("MSG: WM_CHAR wparam=" + qide_num_text(wparam) + " popup=" + qide_num_text(QIDEState.completion_visible))
+        # Fallback for environments where Tab reaches WM_CHAR but its
+        # WM_KEYDOWN was consumed by dialog navigation before subclass dispatch.
+        if wparam == 9 {
+            if QIDEState.suppress_tab_char != 0 {
+                QIDEState.suppress_tab_char = 0
+                return 0
+            }
+            qide_tab_log("TAB: WM_CHAR fallback")
+            if QIDEState.completion_visible != 0 {
+                qide_move_completion(1)
+                qide_tab_log("TAB: WM_CHAR moved selection=" + qide_num_text(QIDEState.completion_selected))
+            } else {
+                qide_show_completion()
+            }
+            return 0
+        }
+        # Some dialog/message-loop paths deliver Enter as WM_CHAR without
+        # delivering the corresponding WM_KEYDOWN to this subclass.
+        if wparam == 13 and QIDEState.completion_visible != 0 {
+            qide_tab_log("ENTER: WM_CHAR fallback")
+            qide_insert_candidate()
+            # This WM_CHAR is the Enter event itself, not a translated
+            # character following a handled WM_KEYDOWN.
+            QIDEState.suppress_return_char = 0
+            return 0
+        }
+        if wparam == 13 and QIDEState.suppress_return_char != 0 {
+            QIDEState.suppress_return_char = 0
+            return 0
+        }
+        if wparam == 32 and QIDEState.suppress_space_char != 0 {
+            QIDEState.suppress_space_char = 0
+            return 0
+        }
+    }
+    if message == 0x100 {
+        qide_tab_log("MSG: WM_KEYDOWN wparam=" + qide_num_text(wparam) + " popup=" + qide_num_text(QIDEState.completion_visible))
+        # Handle Tab on key-down, not on its translated WM_CHAR. This keeps the
+        # popup open after the physical Tab key is released.
+        if wparam == 9 {
+            # A handled WM_KEYDOWN is normally followed by a translated WM_CHAR.
+            # Consume that character so one physical Tab advances only once.
+            QIDEState.suppress_tab_char = 1
+            str tab_prefix = gui.rich_word_prefix(QIDEState.editor)
+            qide_tab_log("TAB: keydowns=" + qide_num_text(QIDEState.debug_key_count) + " chars=" + qide_num_text(QIDEState.debug_char_count) + " prefix=[" + tab_prefix + "] translate=" + qide_num_text(gui.last_translate_result()))
+            QIDEState.debug_key_count = 0
+            QIDEState.debug_char_count = 0
+            if QIDEState.completion_visible != 0 { qide_move_completion(1) }
+            else { qide_show_completion() }
+            return 0
+        }
+        if QIDEState.completion_visible != 0 {
+            if wparam == 0x28 {
+                qide_move_completion(1)
+                return 0
+            }
+            if wparam == 0x26 {
+                qide_move_completion(-1)
+                return 0
+            }
+            if wparam == 0x0D {
+                qide_insert_candidate()
+                return 0
+            }
+            if wparam == 0x1B {
+                qide_hide_completion()
+                return 0
+            }
+        } else {
+            if wparam == 0x20 and gui.key_down(0x11) {
+                QIDEState.suppress_space_char = 1
+                qide_show_completion()
+                return 0
+            }
+        }
+        if gui.key_down(0x11) and wparam == 79 {
+            qide_open()
+            return 0
+        }
+        if gui.key_down(0x11) and wparam == 83 {
+            qide_save()
+            return 0
+        }
+        if gui.key_down(0x11) and wparam == 0x74 {
+            qide_run(True)
+            return 0
+        }
+        if wparam == 0x74 {
+            qide_run(False)
+            return 0
+        }
+    }
+    gui.set_previous_proc(QIDEState.editor_proc)
+    int previous_result = gui.call_previous_proc(hwnd, message, wparam, lparam)
+
+    # Format only after RichEdit has completed its default edit operation.
+    # Refresh on every typed character, plus editing commands such as Delete,
+    # paste, cut, clear, undo and redo. Ctrl+V/X/Z/Y also arrive as control
+    # WM_CHAR values, so pasted multi-line text gets a full-editor refresh.
+    bool text_changed = False
+    if message == 0x102 and (wparam == 8 or wparam == 10 or wparam == 13 or wparam == 0x16 or wparam == 0x18 or wparam == 0x19 or wparam == 0x1A or wparam >= 32) {
+        text_changed = True
+    }
+    if message == 0x100 and wparam == 0x2E { text_changed = True }
+    if message == 0x300 or message == 0x302 or message == 0x303 or message == 0x304 {
+        text_changed = True
+    }
+    if message == 0x100 and (wparam == 0x5A or wparam == 0x59) and gui.key_down(0x11) {
+        text_changed = True
+    }
+    if text_changed {
+        bool highlight_ok = True
+        if message == 0x102 {
+            if wparam == 13 or wparam == 10 {
+                highlight_ok = gui.rich_highlight_line(QIDEState.editor, True)
+            } elif wparam == 8 or wparam >= 32 {
+                highlight_ok = gui.rich_highlight_line(QIDEState.editor, False)
+            } else {
+                highlight_ok = gui.rich_highlight(QIDEState.editor)
+            }
+        } elif message == 0x100 and wparam == 0x2E {
+            highlight_ok = gui.rich_highlight_line(QIDEState.editor, False)
+        } else {
+            highlight_ok = gui.rich_highlight(QIDEState.editor)
+        }
+        if not highlight_ok {
+            qide_tab_log("highlight: refresh failed message=" + qide_num_text(message) + " wparam=" + qide_num_text(wparam))
+        }
+    }
+    if message == 0x102 {
+        if QIDEState.completion_visible != 0 {
+            if (wparam >= 48 and wparam <= 57) or (wparam >= 65 and wparam <= 90) or (wparam >= 97 and wparam <= 122) or wparam == 95 or wparam == 0x08 or wparam == 46 {
+                live_prefix = gui.rich_word_prefix(QIDEState.editor)
+                if live_prefix == "" and gui.rich_module_qualifier(QIDEState.editor) == "" { qide_hide_completion() }
+                else { qide_filter_completion() }
+            } else {
+                qide_hide_completion()
+            }
+        }
+    }
+    if message == 0x100 and wparam == 0x2E and QIDEState.completion_visible != 0 {
+        live_prefix = gui.rich_word_prefix(QIDEState.editor)
+        if live_prefix == "" and gui.rich_module_qualifier(QIDEState.editor) == "" { qide_hide_completion() }
+        else { qide_filter_completion() }
+    }
+    if message == 0x100 and wparam != 9 {
+        QIDEState.debug_key_count = QIDEState.debug_key_count + 1
+    }
+    if message == 0x102 {
+        QIDEState.debug_char_count = QIDEState.debug_char_count + 1
+    }
+    if message == 0x100 and (wparam == 0x25 or wparam == 0x27 or wparam == 0x24 or wparam == 0x23) and QIDEState.completion_visible != 0 {
+        live_prefix = gui.rich_word_prefix(QIDEState.editor)
+        if live_prefix == "" and gui.rich_module_qualifier(QIDEState.editor) == "" { qide_hide_completion() }
+        else { qide_filter_completion() }
+    }
+    return previous_result
+}
+
+func qide_window_proc(int hwnd, int message, int wparam, int lparam) -> int {
+    int selected = -1
+    if message == 0x111 {
+        # BN_CLICKED carries the control ID in the low word and zero in
+        # the high word. Compare the complete WPARAM directly; this avoids
+        # relying on signed division/modulo in callback dispatch.
+        if wparam == 1101 { qide_open() return 0 }
+        if wparam == 1102 { qide_save() return 0 }
+        if wparam == 1103 { qide_run(False) return 0 }
+        if wparam == 1104 { qide_run(True) return 0 }
+        if wparam == 1199 { gui.quit(0) return 0 }
+        # LISTBOX LBN_SELCHANGE / LBN_DBLCLK notifications.
+        if wparam == 66739 and QIDEState.completion_visible != 0 {
+            selected = gui.list_selection(QIDEState.completion)
+            if selected >= 0 {
+                QIDEState.completion_selected = selected
+            }
+            selected = gui.focus(QIDEState.editor)
+            return 0
+        }
+        if wparam == 132275 and QIDEState.completion_visible != 0 {
+            selected = gui.list_selection(QIDEState.completion)
+            if selected >= 0 { QIDEState.completion_selected = selected }
+            qide_insert_candidate()
+            return 0
+        }
+    }
+    return gui.default_proc(hwnd, message, wparam, lparam)
+}
+
+func qide_build_completion() -> void {
+    qide_tab_log("build: begin database_count=" + qide_num_text(ide_completion.count()))
+    int reset_result = gui.list_reset(QIDEState.completion)
+    int i = 0
+    int add_failures = 0
+    while i < ide_completion.count() {
+        int add_result = gui.list_add(QIDEState.completion, ide_completion.candidate(i))
+        if add_result < 0 { add_failures = add_failures + 1 } else { gui.list_set_data(QIDEState.completion, add_result, i) }
+        i = i + 1
+    }
+    QIDEState.completion_count = ide_completion.count()
+    QIDEState.completion_selected = 0
+    int actual_items = gui.send_message(QIDEState.completion, 0x018B, 0, 0)
+    qide_tab_log("build: reset=" + qide_num_text(reset_result) + " attempted=" + qide_num_text(i) + " failures=" + qide_num_text(add_failures))
+    qide_tab_log("build: stored_count=" + qide_num_text(QIDEState.completion_count) + " list_count=" + qide_num_text(actual_items))
+}
+
+func main() -> int {
+    qide_tab_log("===== diagnostic session begin =====")
+    gui.set_handler(wdthread.address("qide_window_proc"))
+    QIDEState.window = gui.create_window("Qunorene IDE", 705, 679)
+    if QIDEState.window == 0 {
+        print("无法创建 IDE 主窗口")
+        return 1
+    }
+
+    int path_label = gui.create_label(QIDEState.window, "文件路径：", 1000)
+    QIDEState.path_edit = gui.create_line_edit(QIDEState.window, 1001)
+    int open_button = gui.create_button(QIDEState.window, "打开", 1101)
+    int save_button = gui.create_button(QIDEState.window, "保存", 1102)
+    int run_button = gui.create_button(QIDEState.window, "运行", 1103)
+    int compile_button = gui.create_button(QIDEState.window, "编译", 1104)
+    QIDEState.editor = gui.create_rich_edit(QIDEState.window, 1200)
+    if QIDEState.editor == 0 {
+        print("无法加载 Msftedit.dll，RichEdit 编辑器创建失败")
+        return 1
+    }
+    QIDEState.completion = gui.create_listbox(QIDEState.window, 1203)
+    int editor_callback = wdthread.address("qide_editor_proc")
+    QIDEState.editor_proc = gui.subclass(QIDEState.editor, editor_callback)
+    qide_tab_log("startup: editor_created=" + qide_bool_text(QIDEState.editor != 0) + " callback_created=" + qide_bool_text(editor_callback != 0) + " subclass_created=" + qide_bool_text(QIDEState.editor_proc != 0))
+    int output_label = gui.create_label(QIDEState.window, "运行 / 编译输出：", 1300)
+    QIDEState.output = gui.create_multiline_edit(QIDEState.window, 1301)
+
+    int menu = gui.create_menu()
+    int file_menu = gui.create_popup_menu()
+    int run_menu = gui.create_popup_menu()
+    gui.append_menu(file_menu, 0, 1101, "打开")
+    gui.append_menu(file_menu, 0, 1102, "保存")
+    gui.append_menu(file_menu, 0, 1199, "退出")
+    gui.append_menu(run_menu, 0, 1103, "运行")
+    gui.append_menu(run_menu, 0, 1104, "编译")
+    gui.append_menu(menu, 0x10, file_menu, "文件")
+    gui.append_menu(menu, 0x10, run_menu, "构建")
+    gui.set_menu(QIDEState.window, menu)
+
+    int client_width = gui.client_width(QIDEState.window)
+    int client_height = gui.client_height(QIDEState.window)
+    if client_width <= 0 { client_width = 697 }
+    if client_height <= 0 { client_height = 627 }
+    int button_width = 60
+    int button_gap = 6
+    int button_height = 28
+    int button_y = 10
+    int button_area = button_width * 4 + button_gap * 3
+    int button_start = client_width - 16 - button_area
+    int path_edit_width = button_start - 100 - 8
+    if path_edit_width < 120 { path_edit_width = 120 }
+    gui.set_position(path_label, 16, 14)
+    gui.resize(path_label, 80, 24)
+    gui.set_position(QIDEState.path_edit, 100, 12)
+    gui.resize(QIDEState.path_edit, path_edit_width, 26)
+    gui.set_position(open_button, button_start, button_y)
+    gui.resize(open_button, button_width, button_height)
+    gui.set_position(save_button, button_start + (button_width + button_gap), button_y)
+    gui.resize(save_button, button_width, button_height)
+    gui.set_position(run_button, button_start + (button_width + button_gap) * 2, button_y)
+    gui.resize(run_button, button_width, button_height)
+    gui.set_position(compile_button, button_start + (button_width + button_gap) * 3, button_y)
+    gui.resize(compile_button, button_width, button_height)
+
+    int output_height = 120
+    int output_y = client_height - 16 - output_height
+    int output_label_y = output_y - 28
+    QIDEState.editor_width = client_width - 32
+    QIDEState.window_client_height = client_height
+    int editor_height = output_label_y - 8 - 52
+    if editor_height < 120 { editor_height = 120 }
+
+    gui.set_position(QIDEState.editor, 16, 52)
+    gui.resize(QIDEState.editor, QIDEState.editor_width, editor_height)
+    gui.set_position(QIDEState.completion, 16, 52)
+    gui.resize(QIDEState.completion, 320, 204)
+    gui.list_item_height(QIDEState.completion, 20)
+    gui.list_show(QIDEState.completion, False)
+    gui.set_position(output_label, 16, output_label_y)
+    gui.resize(output_label, 300, 24)
+    gui.set_position(QIDEState.output, 16, output_y)
+    gui.resize(QIDEState.output, client_width - 32, output_height)
+
+    qide_build_completion()
+    qide_tab_log("startup: after build completion_count=" + qide_num_text(QIDEState.completion_count))
+    gui.set_text(QIDEState.output, "就绪。先输入 .qu 文件路径，或通过 config.ini 设置解释器路径。\r\n按 Tab 或 Ctrl+Space 打开光标旁的补全菜单；Tab / ↓ 下移，↑ 上移，Enter 确认，Esc 关闭。\r\n诊断日志：qide_tab_debug.log")
+
+    gui.show(QIDEState.window, 5)
+    gui.focus(QIDEState.editor)
+    return gui.message_loop()
+}
