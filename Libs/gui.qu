@@ -29,6 +29,7 @@ wdimport "user32.dll" {
     func __gui_DestroyWindow(int hwnd) as DestroyWindow -> bool
     func __gui_IsWindow(int hwnd) as IsWindow -> bool
     func __gui_SetWindowTextW(int hwnd, str text) as SetWindowTextW -> bool
+    func __gui_SetWindowTextPtrW(int hwnd, ptr text) as SetWindowTextW -> bool
     func __gui_GetWindowTextLengthW(int hwnd) as GetWindowTextLengthW -> int
     func __gui_GetWindowTextW(int hwnd, ptr text, int maximum) as GetWindowTextW -> int
     func __gui_SetWindowPos(int hwnd, int after, int x, int y, int width, int height, int flags) as SetWindowPos -> bool
@@ -63,6 +64,7 @@ wdimport "kernel32.dll" {
     func __gui_lstrlenA(cstr value) as lstrlenA -> int
     func __gui_WideCharToMultiByte(int code_page, int flags, ptr wide, int wide_count, ptr output, int output_count, ptr default_char, ptr used_default) as WideCharToMultiByte -> int
     func __gui_MultiByteToWideChar(int code_page, int flags, str input, int input_count, ptr output, int output_count) as MultiByteToWideChar -> int
+    func __gui_MultiByteToWideCharC(int code_page, int flags, cstr input, int input_count, ptr output, int output_count) as MultiByteToWideChar -> int
     func __gui_LoadLibraryW(str name) as LoadLibraryW -> handle
     func __gui_CompareStringA(int locale, int flags, cstr first, int first_count, cstr second, int second_count) as CompareStringA -> int
 }
@@ -192,9 +194,21 @@ func is_window(int hwnd) -> bool {
 }
 
 func set_text(int hwnd, str text) -> bool {
-    # Keep the original Qunorene FFI string marshalling. The wdimport str
-    # parameter is the supported path for passing Q strings to Win32 W APIs.
-    return __gui_SetWindowTextW(hwnd, text)
+    # Convert through pointers instead of passing text as a wdimport str
+    # argument. The native compiler's temporary str-argument buffer historically
+    # held only 2048 UTF-16 characters, which silently truncated long editor
+    # contents when opening or saving large source files.
+    int wide_count = __gui_MultiByteToWideCharC(65001, 0, text, -1, 0, 0)
+    if wide_count <= 0 { return False }
+    int wide = memory.alloc(wide_count * 2)
+    if wide == 0 { return False }
+    int converted = __gui_MultiByteToWideCharC(65001, 0, text, -1, wide, wide_count)
+    bool result = False
+    if converted > 0 {
+        result = __gui_SetWindowTextPtrW(hwnd, wide)
+    }
+    memory.free(wide)
+    return result
 }
 
 func get_text(int hwnd) -> str {

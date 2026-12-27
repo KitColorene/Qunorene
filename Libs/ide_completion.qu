@@ -1,11 +1,11 @@
 # Qunorene IDE completion database.
 # A deliberately compact built-in catalogue; the editor can add project symbols later.
 func count() -> int { return 42 }
-# The first 21 entries are language keywords and built-in functions/types.
+# The first 24 entries are language keywords and built-in functions/types.
 # Module objects are provided separately through the dotted-prefix tables.
-func language_count() -> int { return 21 }
-# The first 16 entries are pure language keywords/literals.
-func keyword_count() -> int { return 16 }
+func language_count() -> int { return 24 }
+# The first 19 entries are pure language keywords/literals.
+func keyword_count() -> int { return 19 }
 func candidate(int index) -> str {
     if index == 0 { return "func" }
     if index == 1 { return "class" }
@@ -23,32 +23,35 @@ func candidate(int index) -> str {
     if index == 13 { return "and" }
     if index == 14 { return "or" }
     if index == 15 { return "not" }
-    if index == 16 { return "print()" }
-    if index == 17 { return "len()" }
-    if index == 18 { return "str()" }
-    if index == 19 { return "int()" }
-    if index == 20 { return "bool()" }
-    if index == 21 { return "os.getcwd()" }
-    if index == 22 { return "os.join()" }
-    if index == 23 { return "os.listdir()" }
-    if index == 24 { return "os.getenv()" }
-    if index == 25 { return "sys.argv" }
-    if index == 26 { return "sys.start()" }
-    if index == 27 { return "sys.start_capture()" }
-    if index == 28 { return "sys.wait()" }
-    if index == 29 { return "file.open()" }
-    if index == 30 { return "file.read()" }
-    if index == 31 { return "file.write()" }
-    if index == 32 { return "file.close()" }
-    if index == 33 { return "gui.create_window()" }
-    if index == 34 { return "gui.create_button()" }
-    if index == 35 { return "gui.message_box()" }
-    if index == 36 { return "audio.play()" }
-    if index == 37 { return "ini.get()" }
-    if index == 38 { return "ini.set()" }
-    if index == 39 { return "math.sqrt()" }
-    if index == 40 { return "math.sin()" }
-    if index == 41 { return "math.cos()" }
+    if index == 16 { return "for" }
+    if index == 17 { return "break" }
+    if index == 18 { return "continue" }
+    if index == 19 { return "print()" }
+    if index == 20 { return "len()" }
+    if index == 21 { return "str()" }
+    if index == 22 { return "int()" }
+    if index == 23 { return "bool()" }
+    if index == 24 { return "os.getcwd()" }
+    if index == 25 { return "os.join()" }
+    if index == 26 { return "os.listdir()" }
+    if index == 27 { return "os.getenv()" }
+    if index == 28 { return "sys.argv" }
+    if index == 29 { return "sys.start()" }
+    if index == 30 { return "sys.start_capture()" }
+    if index == 31 { return "sys.wait()" }
+    if index == 32 { return "file.open()" }
+    if index == 33 { return "file.read()" }
+    if index == 34 { return "file.write()" }
+    if index == 35 { return "file.close()" }
+    if index == 36 { return "gui.create_window()" }
+    if index == 37 { return "gui.create_button()" }
+    if index == 38 { return "gui.message_box()" }
+    if index == 39 { return "audio.play()" }
+    if index == 40 { return "ini.get()" }
+    if index == 41 { return "ini.set()" }
+    if index == 42 { return "math.sqrt()" }
+    if index == 43 { return "math.sin()" }
+    if index == 44 { return "math.cos()" }
     return ""
 }
 
@@ -127,16 +130,16 @@ func module_object(str module, int index) -> str {
         if index == 13 { return "initialize_mta()" }
         if index == 14 { return "initialize_sta()" }
         if index == 15 { return "invoke0()" }
-        if index == 16 { return "invoke1()" }
-        if index == 17 { return "invoke2()" }
-        if index == 18 { return "invoke_hresult0()" }
-        if index == 19 { return "invoke_hresult1()" }
-        if index == 20 { return "invoke_hresult2()" }
-        if index == 21 { return "query_interface()" }
-        if index == 22 { return "release()" }
-        if index == 23 { return "succeeded()" }
-        if index == 24 { return "task_mem_free()" }
-        if index == 25 { return "uninitialize()" }
+        if index == 19 { return "invoke1()" }
+        if index == 20 { return "invoke2()" }
+        if index == 21 { return "invoke_hresult0()" }
+        if index == 22 { return "invoke_hresult1()" }
+        if index == 23 { return "invoke_hresult2()" }
+        if index == 24 { return "query_interface()" }
+        if index == 25 { return "release()" }
+        if index == 26 { return "succeeded()" }
+        if index == 27 { return "task_mem_free()" }
+        if index == 28 { return "uninitialize()" }
         return ""
     }
     if module == "file" {
@@ -156,8 +159,8 @@ func module_object(str module, int index) -> str {
         if index == 13 { return "tell()" }
         if index == 14 { return "truncate()" }
         if index == 15 { return "write()" }
-        if index == 16 { return "write_buffer()" }
-        if index == 17 { return "write_bytes()" }
+        if index == 19 { return "write_buffer()" }
+        if index == 20 { return "write_bytes()" }
         return ""
     }
     if module == "gui" {
@@ -177,32 +180,32 @@ func module_object(str module, int index) -> str {
         if index == 13 { return "create_edit()" }
         if index == 14 { return "create_label()" }
         if index == 15 { return "create_line_edit()" }
-        if index == 16 { return "create_listbox()" }
-        if index == 17 { return "create_menu()" }
-        if index == 18 { return "create_multiline_edit()" }
-        if index == 19 { return "create_popup_menu()" }
-        if index == 20 { return "create_rich_edit()" }
-        if index == 21 { return "create_window()" }
-        if index == 22 { return "default_proc()" }
-        if index == 23 { return "destroy_menu()" }
-        if index == 24 { return "edit_caret_x()" }
-        if index == 25 { return "edit_caret_y()" }
-        if index == 26 { return "enable()" }
-        if index == 27 { return "focus()" }
-        if index == 28 { return "get_text()" }
-        if index == 29 { return "insert_or_replace_selection()" }
-        if index == 30 { return "is_window()" }
-        if index == 31 { return "key_down()" }
-        if index == 32 { return "last_translate_result()" }
-        if index == 33 { return "list_add()" }
-        if index == 34 { return "list_get_data()" }
-        if index == 35 { return "list_item_height()" }
-        if index == 36 { return "list_reset()" }
-        if index == 37 { return "list_select()" }
-        if index == 38 { return "list_selection()" }
-        if index == 39 { return "list_set_data()" }
-        if index == 40 { return "list_set_top()" }
-        if index == 41 { return "list_show()" }
+        if index == 19 { return "create_listbox()" }
+        if index == 20 { return "create_menu()" }
+        if index == 21 { return "create_multiline_edit()" }
+        if index == 22 { return "create_popup_menu()" }
+        if index == 23 { return "create_rich_edit()" }
+        if index == 24 { return "create_window()" }
+        if index == 25 { return "default_proc()" }
+        if index == 26 { return "destroy_menu()" }
+        if index == 27 { return "edit_caret_x()" }
+        if index == 28 { return "edit_caret_y()" }
+        if index == 29 { return "enable()" }
+        if index == 30 { return "focus()" }
+        if index == 31 { return "get_text()" }
+        if index == 32 { return "insert_or_replace_selection()" }
+        if index == 33 { return "is_window()" }
+        if index == 34 { return "key_down()" }
+        if index == 35 { return "last_translate_result()" }
+        if index == 36 { return "list_add()" }
+        if index == 37 { return "list_get_data()" }
+        if index == 38 { return "list_item_height()" }
+        if index == 39 { return "list_reset()" }
+        if index == 40 { return "list_select()" }
+        if index == 41 { return "list_selection()" }
+        if index == 42 { return "list_set_data()" }
+        if index == 43 { return "list_set_top()" }
+        if index == 44 { return "list_show()" }
         if index == 42 { return "message_box()" }
         if index == 43 { return "message_loop()" }
         if index == 44 { return "MessageBoxW()" }
@@ -293,12 +296,12 @@ func module_object(str module, int index) -> str {
         if index == 13 { return "join()" }
         if index == 14 { return "listdir()" }
         if index == 15 { return "makedirs()" }
-        if index == 16 { return "mkdir()" }
-        if index == 17 { return "putenv()" }
-        if index == 18 { return "remove()" }
-        if index == 19 { return "rename()" }
-        if index == 20 { return "rmdir()" }
-        if index == 21 { return "system()" }
+        if index == 19 { return "mkdir()" }
+        if index == 20 { return "putenv()" }
+        if index == 21 { return "remove()" }
+        if index == 22 { return "rename()" }
+        if index == 23 { return "rmdir()" }
+        if index == 24 { return "system()" }
         return ""
     }
     if module == "resource" {
@@ -344,7 +347,7 @@ func module_object(str module, int index) -> str {
         if index == 13 { return "tick_count()" }
         if index == 14 { return "tick_count64()" }
         if index == 15 { return "version_string()" }
-        if index == 16 { return "wait()" }
+        if index == 19 { return "wait()" }
         return ""
     }
     if module == "wdcom" {
@@ -364,8 +367,8 @@ func module_object(str module, int index) -> str {
         if index == 13 { return "call_hresult4()" }
         if index == 14 { return "call_hresult5()" }
         if index == 15 { return "call_hresult6()" }
-        if index == 16 { return "call_hresult7()" }
-        if index == 17 { return "call_hresult8()" }
+        if index == 19 { return "call_hresult7()" }
+        if index == 20 { return "call_hresult8()" }
         return ""
     }
     if module == "wdmem" {
