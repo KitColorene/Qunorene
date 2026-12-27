@@ -7,7 +7,7 @@ import struct
 import sys
 from dataclasses import dataclass
 
-VERSION = "0.24.12"
+VERSION = "0.25.0"
 
 # ================== PE 常量 ==================
 IMAGE_BASE     = 0x140000000
